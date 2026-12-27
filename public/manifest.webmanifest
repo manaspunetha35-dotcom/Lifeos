@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "LifeOS — Personal Operating System",
+  "short_name": "LifeOS",
+  "description": "Your life. Organized. Understood. Optimized. Futuristic personal operating system powered by the LifeOS Intelligence Engine.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#050814",
+  "background_color": "#050814",
+  "categories": ["productivity", "utilities", "education"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

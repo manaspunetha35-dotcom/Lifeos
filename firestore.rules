@@ -1,0 +1,685 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Allows verified email users (Google/Email verified) OR verified Firebase Phone OTP users.
+    function isVerified() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.phone_number != null ||
+        request.auth.token.firebase.sign_in_provider == 'password'
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwnerData(data) {
+      return isSignedIn() && data.ownerId == request.auth.uid;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 120));
+    }
+
+    function isOptionalStringList(data, key, maxLen) {
+      return !(key in data) || isBoundedStringList(data[key], maxLen);
+    }
+
+    function isBoundedMapList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is map);
+    }
+
+    function isOptionalMapList(data, key, maxLen) {
+      return !(key in data) || isBoundedMapList(data[key], maxLen);
+    }
+
+    function hasOwnerTimestamps(data) {
+      return data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'timezone', 'theme', 'notificationsEnabled', 'onboardingCompleted', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && isOptionalString(data, 'email', 180)
+        && isOptionalString(data, 'phoneNumber', 32)
+        && data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64
+        && data.theme in ['dark', 'light', 'system']
+        && isOptionalString(data, 'language', 48)
+        && data.notificationsEnabled is bool
+        && isOptionalNumber(data, 'dailyFocusMinutesGoal', 0, 1440)
+        && data.onboardingCompleted is bool
+        && isOptionalString(data, 'ageRange', 32)
+        && isOptionalString(data, 'educationLevel', 80)
+        && isOptionalString(data, 'primaryRole', 64)
+        && isOptionalStringList(data, 'additionalRoles', 20)
+        && isOptionalString(data, 'activeMode', 32)
+        && isOptionalString(data, 'scheduleSummary', 500)
+        && isOptionalString(data, 'workTimings', 200)
+        && isOptionalString(data, 'studyRequirements', 500)
+        && isOptionalStringList(data, 'interests', 20)
+        && isOptionalStringList(data, 'fitnessPreferences', 20)
+        && isOptionalStringList(data, 'equipment', 20)
+        && isOptionalString(data, 'dietaryPrefs', 160)
+        && isOptionalString(data, 'allergies', 300)
+        && isOptionalString(data, 'sleepTime', 16)
+        && isOptionalString(data, 'wakeTime', 16)
+        && isOptionalString(data, 'screenTimePattern', 160)
+        && isOptionalString(data, 'distractors', 300)
+        && isOptionalString(data, 'workingStyle', 160)
+        && isOptionalString(data, 'toolsUsed', 300)
+        && isOptionalString(data, 'challenges', 400)
+        && isOptionalNumber(data, 'credits', 0, 10000000)
+        && isOptionalStringList(data, 'earnedBadges', 50)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'priority', 'category', 'completed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'description', 'priority', 'category', 'dueDate', 'dueTime', 'completed', 'completedAt', 'goalId', 'source', 'createdAt', 'updatedAt'])
+        && hasOwnerTimestamps(data)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && isOptionalString(data, 'description', 2000)
+        && data.priority in ['low', 'medium', 'high']
+        && data.category is string && data.category.size() <= 60
+        && isOptionalString(data, 'dueDate', 32)
+        && isOptionalString(data, 'dueTime', 16)
+        && data.completed is bool
+        && isOptionalString(data, 'completedAt', 40)
+        && isOptionalString(data, 'goalId', 128)
+        && (!('source' in data) || data.source in ['manual', 'shaurya', 'quick_capture']);
+    }
+
+    function isValidRoutine(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'startTime', 'endTime', 'days', 'completedDates', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'category', 'startTime', 'endTime', 'days', 'completedDates', 'notes', 'createdAt', 'updatedAt'])
+        && hasOwnerTimestamps(data)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && isOptionalString(data, 'category', 60)
+        && data.startTime is string && data.startTime.size() <= 16
+        && data.endTime is string && data.endTime.size() <= 16
+        && data.days is list && data.days.size() <= 7
+        && isBoundedStringList(data.completedDates, 365)
+        && isOptionalString(data, 'notes', 1000);
+    }
+
+    function isValidHabit(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'category', 'targetPerWeek', 'completedDates', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'category', 'targetPerWeek', 'color', 'completedDates', 'createdAt', 'updatedAt'])
+        && hasOwnerTimestamps(data)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.category is string && data.category.size() <= 60
+        && data.targetPerWeek is number && data.targetPerWeek >= 1 && data.targetPerWeek <= 7
+        && isOptionalString(data, 'color', 32)
+        && isBoundedStringList(data.completedDates, 365);
+    }
+
+    function isValidGoal(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'horizon', 'category', 'progress', 'milestones', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'description', 'horizon', 'category', 'deadline', 'progress', 'milestones', 'aiPlanSummary', 'createdAt', 'updatedAt'])
+        && hasOwnerTimestamps(data)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && isOptionalString(data, 'description', 2000)
+        && data.horizon in ['short', 'long']
+        && data.category is string && data.category.size() <= 60
+        && isOptionalString(data, 'deadline', 32)
+        && data.progress is number && data.progress >= 0 && data.progress <= 100
+        && isBoundedMapList(data.milestones, 30)
+        && isOptionalString(data, 'aiPlanSummary', 4000);
+    }
+
+    function isValidSubject(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'targetHours', 'chapters', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'code', 'color', 'targetHours', 'chapters', 'notes', 'aiRevisionTip', 'createdAt', 'updatedAt'])
+        && hasOwnerTimestamps(data)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isOptionalString(data, 'code', 32)
+        && isOptionalString(data, 'color', 32)
+        && data.targetHours is number && data.targetHours >= 0 && data.targetHours <= 5000
+        && isBoundedMapList(data.chapters, 60)
+        && isOptionalString(data, 'notes', 4000)
+        && isOptionalString(data, 'aiRevisionTip', 2000);
+    }
+
+    function isValidStudySession(data) {
+      return data.keys().hasAll(['ownerId', 'subjectId', 'subjectName', 'topic', 'date', 'durationMinutes', 'completed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'subjectId', 'subjectName', 'topic', 'date', 'durationMinutes', 'completed', 'notes', 'createdAt', 'updatedAt'])
+        && hasOwnerTimestamps(data)
+        && data.subjectId is string && data.subjectId.size() <= 128
+        && data.subjectName is string && data.subjectName.size() <= 120
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 180
+        && data.date is string && data.date.size() <= 32
+        && data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 1440
+        && data.completed is bool
+        && isOptionalString(data, 'notes', 1000);
+    }
+
+    function isValidNote(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'content', 'folder', 'tags', 'pinned', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'content', 'folder', 'tags', 'pinned', 'aiSummary', 'createdAt', 'updatedAt'])
+        && hasOwnerTimestamps(data)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.content is string && data.content.size() <= 20000
+        && data.folder is string && data.folder.size() <= 80
+        && isBoundedStringList(data.tags, 12)
+        && data.pinned is bool
+        && isOptionalString(data, 'aiSummary', 4000);
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'date', 'startTime', 'endTime', 'category', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'date', 'startTime', 'endTime', 'category', 'description', 'linkedTaskId', 'linkedGoalId', 'createdAt', 'updatedAt'])
+        && hasOwnerTimestamps(data)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.date is string && data.date.size() <= 32
+        && data.startTime is string && data.startTime.size() <= 16
+        && data.endTime is string && data.endTime.size() <= 16
+        && data.category is string && data.category.size() <= 60
+        && isOptionalString(data, 'description', 2000)
+        && isOptionalString(data, 'linkedTaskId', 128)
+        && isOptionalString(data, 'linkedGoalId', 128);
+    }
+
+    function isValidMemory(data) {
+      return data.keys().hasAll(['ownerId', 'content', 'category', 'source', 'sensitive', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'content', 'category', 'source', 'sensitive', 'active', 'createdAt', 'updatedAt'])
+        && hasOwnerTimestamps(data)
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 1500
+        && data.category in ['personal_preferences', 'daily_routines', 'study_preferences', 'goals', 'approved_facts', 'productivity_patterns']
+        && data.source in ['explicit_user', 'approved_suggestion']
+        && data.sensitive is bool
+        && data.active is bool;
+    }
+
+    function isValidConversation(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'lastProvider', 'lastModel', 'messageCount', 'createdAt', 'updatedAt'])
+        && hasOwnerTimestamps(data)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && isOptionalString(data, 'lastProvider', 64)
+        && isOptionalString(data, 'lastModel', 100)
+        && data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 5000;
+    }
+
+    function isValidConversationMessage(data) {
+      return data.keys().hasAll(['ownerId', 'conversationId', 'role', 'content', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'conversationId', 'role', 'content', 'provider', 'model', 'fallbackUsed', 'proposedAction', 'sourcesJson', 'createdAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.conversationId is string && isValidId(data.conversationId)
+        && data.role in ['user', 'assistant', 'system']
+        && data.content is string && data.content.size() <= 24000
+        && isOptionalString(data, 'provider', 64)
+        && isOptionalString(data, 'model', 100)
+        && isOptionalBool(data, 'fallbackUsed')
+        && isOptionalString(data, 'proposedAction', 8000)
+        && isOptionalString(data, 'sourcesJson', 6000)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPreference(data) {
+      return data.keys().hasAll(['ownerId', 'primaryProvider', 'primaryModel', 'backupProvider', 'personalityTone', 'humorLevel', 'memoryEnabled', 'retentionDays', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'primaryProvider', 'primaryModel', 'backupProvider', 'backupModel', 'personalityTone', 'humorLevel', 'addressStyle', 'memoryEnabled', 'retentionDays', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.primaryProvider in ['gemini', 'openai', 'anthropic']
+        && data.primaryModel is string && data.primaryModel.size() >= 1 && data.primaryModel.size() <= 100
+        && data.backupProvider in ['none', 'gemini', 'openai', 'anthropic']
+        && isOptionalString(data, 'backupModel', 100)
+        && data.personalityTone in ['balanced', 'concise', 'analytical', 'warm']
+        && data.humorLevel in ['subtle', 'none', 'playful']
+        && isOptionalString(data, 'addressStyle', 64)
+        && data.memoryEnabled is bool
+        && data.retentionDays is number && data.retentionDays >= 1 && data.retentionDays <= 3650
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['ownerId', 'action', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'action', 'targetId', 'summary', 'provider', 'model', 'createdAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.action in ['memory_created', 'memory_updated', 'memory_deleted', 'tool_executed', 'tool_denied', 'provider_fallback', 'provider_error']
+        && isOptionalString(data, 'targetId', 128)
+        && data.summary is string && data.summary.size() <= 500
+        && isOptionalString(data, 'provider', 64)
+        && isOptionalString(data, 'model', 100)
+        && data.createdAt is timestamp;
+    }
+
+    // --- V2 & V3 Owner-Scoped Validation Functions ---
+    function isValidJournalEntry(data) {
+      return hasOwnerTimestamps(data)
+        && data.keys().hasAll(['ownerId', 'date', 'title', 'reflection', 'createdAt', 'updatedAt'])
+        && data.date is string && data.date.size() <= 32
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.reflection is string && data.reflection.size() <= 8000
+        && isOptionalString(data, 'activities', 1500)
+        && isOptionalString(data, 'achievements', 1500)
+        && isOptionalString(data, 'mood', 40)
+        && isOptionalString(data, 'photoData', 320000)
+        && (!('photoPrivacy' in data) || data.photoPrivacy in ['private', 'hidden']);
+    }
+
+    function isValidWorkout(data) {
+      return hasOwnerTimestamps(data)
+        && data.keys().hasAll(['ownerId', 'title', 'mode', 'date', 'durationMinutes', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.mode is string && data.mode.size() <= 60
+        && data.date is string && data.date.size() <= 32
+        && data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 480
+        && isOptionalStringList(data, 'targetAreas', 10)
+        && isOptionalString(data, 'notes', 2000)
+        && isOptionalMapList(data, 'exercises', 25);
+    }
+
+    function isValidMealLog(data) {
+      return hasOwnerTimestamps(data)
+        && data.keys().hasAll(['ownerId', 'name', 'mealType', 'date', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 180
+        && data.mealType is string && data.mealType.size() <= 40
+        && data.date is string && data.date.size() <= 32
+        && isOptionalStringList(data, 'ingredients', 30)
+        && isOptionalString(data, 'photoData', 320000)
+        && isOptionalString(data, 'aiAnalysisText', 6000)
+        && isOptionalString(data, 'notes', 1500);
+    }
+
+    function isValidAlarm(data) {
+      return hasOwnerTimestamps(data)
+        && data.keys().hasAll(['ownerId', 'title', 'category', 'time', 'enabled', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.category is string && data.category.size() <= 40
+        && data.time is string && data.time.size() <= 16
+        && data.enabled is bool
+        && isOptionalString(data, 'sound', 60)
+        && isOptionalNumber(data, 'volume', 0, 1)
+        && isOptionalNumber(data, 'snoozeMinutes', 1, 60)
+        && isOptionalString(data, 'lastFiredAt', 40)
+        && isOptionalString(data, 'notes', 500);
+    }
+
+    function isValidGamingSession(data) {
+      return hasOwnerTimestamps(data)
+        && data.keys().hasAll(['ownerId', 'game', 'kind', 'date', 'durationMinutes', 'createdAt', 'updatedAt'])
+        && data.game is string && data.game.size() >= 1 && data.game.size() <= 140
+        && data.kind in ['screen', 'active_physical']
+        && data.date is string && data.date.size() <= 32
+        && data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 960
+        && isOptionalBool(data, 'breakTaken')
+        && isOptionalString(data, 'notes', 1000);
+    }
+
+    function isValidCareLog(data) {
+      return hasOwnerTimestamps(data)
+        && data.keys().hasAll(['ownerId', 'date', 'morningRoutineDone', 'eveningRoutineDone', 'waterGlasses', 'createdAt', 'updatedAt'])
+        && data.date is string && data.date.size() <= 32
+        && data.morningRoutineDone is bool
+        && data.eveningRoutineDone is bool
+        && data.waterGlasses is number && data.waterGlasses >= 0 && data.waterGlasses <= 40
+        && isOptionalNumber(data, 'sleepHours', 0, 24)
+        && isOptionalString(data, 'sleepQuality', 32)
+        && isOptionalString(data, 'notes', 1500);
+    }
+
+    function isValidFinanceEntry(data) {
+      return hasOwnerTimestamps(data)
+        && data.keys().hasAll(['ownerId', 'title', 'kind', 'ledger', 'category', 'amount', 'currency', 'date', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.kind in ['income', 'expense', 'saving']
+        && data.ledger in ['personal', 'business']
+        && data.category is string && data.category.size() <= 60
+        && data.amount is number && data.amount >= 0 && data.amount <= 1000000000
+        && data.currency is string && data.currency.size() <= 8
+        && data.date is string && data.date.size() <= 32
+        && isOptionalString(data, 'notes', 1000);
+    }
+
+    function isValidProject(data) {
+      return hasOwnerTimestamps(data)
+        && data.keys().hasAll(['ownerId', 'title', 'workspace', 'status', 'progress', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.workspace is string && data.workspace.size() <= 40
+        && data.status in ['planning', 'active', 'review', 'completed']
+        && data.progress is number && data.progress >= 0 && data.progress <= 100
+        && isOptionalString(data, 'dueDate', 32)
+        && isOptionalString(data, 'description', 2000)
+        && isOptionalMapList(data, 'milestones', 30);
+    }
+
+    function isValidProfessionalItem(data) {
+      return hasOwnerTimestamps(data)
+        && data.keys().hasAll(['ownerId', 'workspace', 'kind', 'title', 'status', 'createdAt', 'updatedAt'])
+        && data.workspace is string && data.workspace.size() <= 48
+        && data.kind is string && data.kind.size() <= 48
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.status is string && data.status.size() <= 40
+        && isOptionalString(data, 'meta', 200)
+        && isOptionalString(data, 'dueDate', 32)
+        && isOptionalString(data, 'notes', 3000);
+    }
+
+    function isValidKnowledgeDoc(data) {
+      return hasOwnerTimestamps(data)
+        && data.keys().hasAll(['ownerId', 'title', 'category', 'content', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.category is string && data.category.size() <= 60
+        && data.content is string && data.content.size() <= 30000
+        && isOptionalString(data, 'sourceName', 160)
+        && isOptionalString(data, 'summary', 4000)
+        && isOptionalStringList(data, 'documentFacts', 15)
+        && isOptionalStringList(data, 'aiSuggestions', 15)
+        && isOptionalStringList(data, 'tags', 12);
+    }
+
+    function isValidLearningPath(data) {
+      return hasOwnerTimestamps(data)
+        && data.keys().hasAll(['ownerId', 'title', 'category', 'targetHours', 'completedHours', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.category is string && data.category.size() <= 60
+        && data.targetHours is number && data.targetHours >= 0 && data.targetHours <= 5000
+        && data.completedHours is number && data.completedHours >= 0 && data.completedHours <= 5000
+        && isOptionalString(data, 'notes', 2000);
+    }
+
+    function isValidTrip(data) {
+      return hasOwnerTimestamps(data)
+        && data.keys().hasAll(['ownerId', 'title', 'destination', 'startDate', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.destination is string && data.destination.size() <= 160
+        && data.startDate is string && data.startDate.size() <= 32
+        && isOptionalString(data, 'endDate', 32)
+        && isOptionalStringList(data, 'checklist', 40)
+        && isOptionalString(data, 'notes', 2000);
+    }
+
+    function isValidAutomation(data) {
+      return hasOwnerTimestamps(data)
+        && data.keys().hasAll(['ownerId', 'title', 'trigger', 'action', 'enabled', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.trigger is string && data.trigger.size() <= 200
+        && data.action is string && data.action.size() <= 200
+        && data.enabled is bool
+        && isOptionalString(data, 'category', 40);
+    }
+
+    function isValidCreditEvent(data) {
+      return data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.keys().hasAll(['ownerId', 'points', 'reason', 'category', 'date', 'createdAt'])
+        && data.points is number && data.points >= 1 && data.points <= 1000
+        && data.reason is string && data.reason.size() <= 180
+        && data.category is string && data.category.size() <= 40
+        && data.date is string && data.date.size() <= 32
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+      allow create: if isSignedIn() && isValidId(userId) && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(userId) && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+    }
+
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(taskId) && isValidTask(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(taskId) && isOwnerData(existing()) && isValidTask(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(taskId) && isOwnerData(existing());
+    }
+
+    match /routines/{routineId} {
+      allow get: if isValidId(routineId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(routineId) && isValidRoutine(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(routineId) && isOwnerData(existing()) && isValidRoutine(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(routineId) && isOwnerData(existing());
+    }
+
+    match /habits/{habitId} {
+      allow get: if isValidId(habitId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(habitId) && isValidHabit(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(habitId) && isOwnerData(existing()) && isValidHabit(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(habitId) && isOwnerData(existing());
+    }
+
+    match /goals/{goalId} {
+      allow get: if isValidId(goalId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(goalId) && isValidGoal(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(goalId) && isOwnerData(existing()) && isValidGoal(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(goalId) && isOwnerData(existing());
+    }
+
+    match /subjects/{subjectId} {
+      allow get: if isValidId(subjectId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(subjectId) && isValidSubject(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(subjectId) && isOwnerData(existing()) && isValidSubject(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(subjectId) && isOwnerData(existing());
+    }
+
+    match /studySessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(sessionId) && isValidStudySession(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(sessionId) && isOwnerData(existing()) && isValidStudySession(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(sessionId) && isOwnerData(existing());
+    }
+
+    match /notes/{noteId} {
+      allow get: if isValidId(noteId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(noteId) && isValidNote(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(noteId) && isOwnerData(existing()) && isValidNote(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(noteId) && isOwnerData(existing());
+    }
+
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(eventId) && isValidEvent(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(eventId) && isOwnerData(existing()) && isValidEvent(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(eventId) && isOwnerData(existing());
+    }
+
+    match /userMemories/{memoryId} {
+      allow get: if isValidId(memoryId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(memoryId) && isValidMemory(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(memoryId) && isOwnerData(existing()) && isValidMemory(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(memoryId) && isOwnerData(existing());
+    }
+
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(conversationId) && isValidConversation(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(conversationId) && isOwnerData(existing()) && isValidConversation(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(conversationId) && isOwnerData(existing());
+    }
+
+    match /conversationMessages/{messageId} {
+      allow get: if isValidId(messageId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(messageId) && isValidConversationMessage(incoming()) && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/conversations/$(incoming().conversationId))
+        && get(/databases/$(database)/documents/conversations/$(incoming().conversationId)).data.ownerId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(messageId) && isOwnerData(existing());
+    }
+
+    match /userPreferences/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+      allow create: if isVerified() && isValidId(userId) && userId == request.auth.uid && isValidPreference(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && userId == request.auth.uid && isValidPreference(incoming()) && incoming().ownerId == existing().ownerId && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(userId) && userId == request.auth.uid;
+    }
+
+    match /memoryAuditLogs/{logId} {
+      allow get: if isValidId(logId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(logId) && isValidAuditLog(incoming()) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(logId) && isOwnerData(existing());
+    }
+
+    // --- V2 & V3 Collections ---
+    match /journalEntries/{entryId} {
+      allow get: if isValidId(entryId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(entryId) && isValidJournalEntry(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(entryId) && isOwnerData(existing()) && isValidJournalEntry(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(entryId) && isOwnerData(existing());
+    }
+
+    match /workouts/{workoutId} {
+      allow get: if isValidId(workoutId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(workoutId) && isValidWorkout(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(workoutId) && isOwnerData(existing()) && isValidWorkout(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(workoutId) && isOwnerData(existing());
+    }
+
+    match /mealLogs/{mealId} {
+      allow get: if isValidId(mealId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(mealId) && isValidMealLog(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(mealId) && isOwnerData(existing()) && isValidMealLog(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(mealId) && isOwnerData(existing());
+    }
+
+    match /alarms/{alarmId} {
+      allow get: if isValidId(alarmId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(alarmId) && isValidAlarm(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(alarmId) && isOwnerData(existing()) && isValidAlarm(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(alarmId) && isOwnerData(existing());
+    }
+
+    match /gamingSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(sessionId) && isValidGamingSession(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(sessionId) && isOwnerData(existing()) && isValidGamingSession(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(sessionId) && isOwnerData(existing());
+    }
+
+    match /careLogs/{careId} {
+      allow get: if isValidId(careId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(careId) && isValidCareLog(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(careId) && isOwnerData(existing()) && isValidCareLog(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(careId) && isOwnerData(existing());
+    }
+
+    match /financeEntries/{entryId} {
+      allow get: if isValidId(entryId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(entryId) && isValidFinanceEntry(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(entryId) && isOwnerData(existing()) && isValidFinanceEntry(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(entryId) && isOwnerData(existing());
+    }
+
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(projectId) && isValidProject(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(projectId) && isOwnerData(existing()) && isValidProject(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(projectId) && isOwnerData(existing());
+    }
+
+    match /professionalItems/{itemId} {
+      allow get: if isValidId(itemId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(itemId) && isValidProfessionalItem(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(itemId) && isOwnerData(existing()) && isValidProfessionalItem(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(itemId) && isOwnerData(existing());
+    }
+
+    match /knowledgeDocs/{docId} {
+      allow get: if isValidId(docId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(docId) && isValidKnowledgeDoc(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(docId) && isOwnerData(existing()) && isValidKnowledgeDoc(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(docId) && isOwnerData(existing());
+    }
+
+    match /learningPaths/{pathId} {
+      allow get: if isValidId(pathId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(pathId) && isValidLearningPath(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(pathId) && isOwnerData(existing()) && isValidLearningPath(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(pathId) && isOwnerData(existing());
+    }
+
+    match /trips/{tripId} {
+      allow get: if isValidId(tripId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(tripId) && isValidTrip(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(tripId) && isOwnerData(existing()) && isValidTrip(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(tripId) && isOwnerData(existing());
+    }
+
+    match /automations/{autoId} {
+      allow get: if isValidId(autoId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(autoId) && isValidAutomation(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(autoId) && isOwnerData(existing()) && isValidAutomation(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(autoId) && isOwnerData(existing());
+    }
+
+    match /creditEvents/{creditId} {
+      allow get: if isValidId(creditId) && isOwnerData(existing());
+      allow list: if isOwnerData(existing());
+      allow create: if isVerified() && isValidId(creditId) && isValidCreditEvent(incoming()) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(creditId) && isOwnerData(existing());
+    }
+  }
+}

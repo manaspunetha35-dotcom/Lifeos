@@ -1,0 +1,6 @@
+{
+  "name": "LifeOS — Personal Operating System & SHAURYA AI",
+  "description": "Futuristic personal operating system powered by SHAURYA, an independent multi-provider AI intelligence engine with tasks, routines, study OS, habits, goals, notes, calendar, and analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

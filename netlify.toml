@@ -1,0 +1,13 @@
+# Netlify deployment configuration for LifeOS
+# Static hosting serves the Vite SPA frontend from `dist/`.
+# Core LifeOS tracking, analytics, and reports run locally with Firebase Auth & Cloud Firestore.
+
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+# SPA client-side routing fallback
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
