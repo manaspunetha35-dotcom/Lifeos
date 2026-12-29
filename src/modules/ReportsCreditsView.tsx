@@ -1,8 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Award, Sparkles, Trophy } from 'lucide-react';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useLifeOS } from '../context/LifeOSContext';
-import { buildContextSnapshot, runWeeklyReport } from '../shaurya/client/shauryaApi';
+import { buildWeeklyReportLocal } from '../lib/ruleBasedPlanner';
+import { getTodayIso } from '../lib/dates';
+import { computeAchievements } from '../lib/achievements';
+import { getFocusHistory, subscribeFocusHistory } from '../lib/focusSessions';
 
 const BADGES = [
   { id: 'first_step', label: 'First Spark', desc: 'Earned your first 10 credits', min: 10 },
@@ -13,24 +16,13 @@ const BADGES = [
 
 export const ReportsCreditsView: React.FC = () => {
   const {
-    profile,
-    preferences,
-    language,
     timezone,
     tasks,
-    routines,
     habits,
     goals,
-    subjects,
     studySessions,
-    notes,
-    events,
     workouts,
     mealLogs,
-    gamingSessions,
-    projects,
-    financeEntries,
-    knowledgeDocs,
     journalEntries,
     creditEvents,
   } = useLifeOS();
@@ -43,6 +35,26 @@ export const ReportsCreditsView: React.FC = () => {
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { user } = useLifeOS();
+  const [focusCount, setFocusCount] = useState(() => getFocusHistory(user?.uid).length);
+
+  useEffect(() => {
+    setFocusCount(getFocusHistory(user?.uid).length);
+    return subscribeFocusHistory(() => setFocusCount(getFocusHistory(user?.uid).length));
+  }, [user?.uid]);
+
+  const achievements = useMemo(
+    () =>
+      computeAchievements({
+        tasks,
+        goals,
+        habits,
+        journalEntries,
+        studySessions,
+        focusSessionCount: focusCount,
+      }),
+    [focusCount, goals, habits, journalEntries, studySessions, tasks]
+  );
 
   const totalCredits = useMemo(
     () => creditEvents.reduce((acc, e) => acc + Math.max(0, e.points), 0),
@@ -60,36 +72,21 @@ export const ReportsCreditsView: React.FC = () => {
     [journalEntries.length, mealLogs.length, studySessions, tasks, workouts.length]
   );
 
-  const generateReport = async () => {
+  const generateReport = () => {
     setBusy(true);
     setError(null);
     try {
-      const snap = buildContextSnapshot({
-        timezone,
-        profile,
+      const data = buildWeeklyReportLocal({
+        todayIso: getTodayIso(timezone),
         tasks,
-        routines,
-        habits,
-        goals,
-        subjects,
         studySessions,
-        notes,
-        events,
-        workouts,
-        meals: mealLogs,
-        gamingSessions,
-        projects,
-        financeEntries,
-        knowledgeDocs,
+        habits,
+        workoutsCount: workouts.length,
+        mealsCount: mealLogs.length,
         journalCount: journalEntries.length,
+        goals,
       });
-      const res = await runWeeklyReport(
-        profile?.displayName || 'Friend',
-        snap,
-        language,
-        preferences
-      );
-      setReport(res.data);
+      setReport(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate weekly report.');
     } finally {
@@ -137,7 +134,52 @@ export const ReportsCreditsView: React.FC = () => {
         </div>
       </div>
 
-      {/* Badges */}
+      {/* Achievement Badges */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-base font-semibold">Milestone Achievement Badges</h2>
+          <span className="font-mono text-xs text-cyan-300 tabular-nums">
+            {achievements.filter((a) => a.unlocked).length} / {achievements.length} unlocked
+          </span>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {achievements.map((a) => {
+            const pct = Math.min(100, Math.round((a.progress / a.target) * 100));
+            const tierTone =
+              a.tier === 'gold'
+                ? 'border-amber-400/45 bg-amber-500/10 text-amber-300'
+                : a.tier === 'silver'
+                ? 'border-cyan-400/40 bg-cyan-500/10 text-cyan-300'
+                : 'border-orange-400/35 bg-orange-500/10 text-orange-300';
+            return (
+              <div
+                key={a.id}
+                className={`glass-panel rounded-2xl p-4 transition ${
+                  a.unlocked ? tierTone : 'opacity-70'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <Award className={`h-5 w-5 ${a.unlocked ? '' : 'text-slate-500'}`} />
+                  <span className="font-mono text-[10px] uppercase tracking-wider">{a.tier}</span>
+                </div>
+                <p className="mt-2 text-sm font-semibold text-white">{a.title}</p>
+                <p className="mt-0.5 text-[11px] text-slate-400">{a.description}</p>
+                <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full bg-gradient-to-r from-cyan-400 to-indigo-400 transition-all"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                <p className="mt-1.5 font-mono text-[10px] tabular-nums text-slate-300">
+                  {a.unlocked ? 'Unlocked' : `${a.progress} / ${a.target}`}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Credit Badges */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {BADGES.map((b) => {
           const unlocked = totalCredits >= b.min;
@@ -163,8 +205,8 @@ export const ReportsCreditsView: React.FC = () => {
       <div className="glass-elevated rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="font-display text-base font-semibold">Intelligence Weekly Reflection</h2>
-            <p className="text-xs text-[var(--text-muted)]">Honest, calm, zero-shame summary from your real records.</p>
+            <h2 className="font-display text-base font-semibold">Weekly Summary Report</h2>
+            <p className="text-xs text-[var(--text-muted)]">Calculated locally from your real tasks, study sessions, habits, and goals.</p>
           </div>
           <button
             type="button"

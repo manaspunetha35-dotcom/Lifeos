@@ -16,7 +16,9 @@ import {
   HeartPulse,
   Info,
   LayoutDashboard,
+  Award,
   ListTodo,
+  Lock,
   LogOut,
   Menu,
   NotebookPen,
@@ -25,7 +27,9 @@ import {
   Search,
   Settings,
   Sparkles,
+  Target,
   Timer,
+  Trash2,
   Trophy,
   Utensils,
   Wallet,
@@ -74,7 +78,9 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'knowledge', key: 'knowledge', icon: BookOpen, group: 'pro' },
   { id: 'reports', key: 'reports', icon: Trophy, group: 'pro' },
   { id: 'analytics', key: 'analytics', icon: BarChart3, group: 'pro' },
+  { id: 'focus', key: 'focus', icon: Target, group: 'pro' },
 
+  { id: 'recycle_bin', key: 'recycle_bin', icon: Trash2, group: 'system' },
   { id: 'about', key: 'about', icon: Info, group: 'system' },
   { id: 'settings', key: 'settings', icon: Settings, group: 'system' },
 ];
@@ -92,6 +98,9 @@ interface AppShellProps {
   active: NavSection;
   onSelect: (section: NavSection) => void;
   onOpenQuickCapture: () => void;
+  onOpenSearch?: () => void;
+  onLockNow?: () => void;
+  appLockEnabled?: boolean;
   globalSearch: string;
   onGlobalSearchChange: (val: string) => void;
   children: React.ReactNode;
@@ -101,6 +110,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   active,
   onSelect,
   onOpenQuickCapture,
+  onOpenSearch,
+  onLockNow,
+  appLockEnabled,
   globalSearch,
   onGlobalSearchChange,
   children,
@@ -208,7 +220,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white">
                   LIFEOS
                 </span>
-                <p className="font-mono text-[9px] tracking-[0.18em] text-cyan-400">v3.0</p>
+                <p className="font-mono text-[9px] tracking-[0.18em] text-cyan-400">v3.1</p>
               </div>
             )}
           </button>
@@ -261,9 +273,19 @@ export const AppShell: React.FC<AppShellProps> = ({
               type="text"
               value={globalSearch}
               onChange={(e) => onGlobalSearchChange(e.target.value)}
+              onClick={() => onOpenSearch?.()}
               placeholder={t(language, 'searchPlaceholder')}
-              className="glass-input w-full rounded-xl py-1.5 pl-9 pr-3 text-xs"
+              className="glass-input w-full rounded-xl py-1.5 pl-9 pr-14 text-xs"
             />
+            {onOpenSearch && (
+              <button
+                type="button"
+                onClick={onOpenSearch}
+                className="absolute right-2 rounded border border-white/[0.12] bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-slate-400 hover:text-cyan-300"
+              >
+                ⌘K
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -377,6 +399,12 @@ export const AppShell: React.FC<AppShellProps> = ({
                   </div>
                   <div className="mt-1 space-y-0.5">
                     <button
+                      onClick={() => handleNav('reports')}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/10"
+                    >
+                      <Award className="h-3.5 w-3.5" /> Achievements & Credits
+                    </button>
+                    <button
                       onClick={() => handleNav('about')}
                       className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-300 hover:bg-white/[0.06]"
                     >
@@ -388,6 +416,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                     >
                       <Settings className="h-3.5 w-3.5" /> Settings
                     </button>
+                    {appLockEnabled && onLockNow && (
+                      <button
+                        onClick={() => {
+                          setProfileOpen(false);
+                          onLockNow();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-cyan-300 hover:bg-cyan-500/10"
+                      >
+                        <Lock className="h-3.5 w-3.5" /> Lock App
+                      </button>
+                    )}
                     <button
                       onClick={() => void logout()}
                       className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/10"
@@ -454,7 +493,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               }`}
             >
               <Icon className="h-5 w-5" />
-              <span>{id === 'shaurya' ? 'Intelligence' : t(language, item.key)}</span>
+              <span>{id === 'shaurya' ? 'Planner' : t(language, item.key)}</span>
             </button>
           );
         })}

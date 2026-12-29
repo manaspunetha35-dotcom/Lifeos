@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ArrowRight, Calendar, Check, Loader2, Sparkles } from 'lucide-react';
 import { Modal } from './Modal';
 import { useLifeOS } from '../context/LifeOSContext';
-import { runQuickCapture } from '../shaurya/client/shauryaApi';
+import { parseQuickCaptureLocal } from '../lib/ruleBasedPlanner';
 import { getTodayIso } from '../lib/dates';
 
 interface Props {
@@ -24,7 +24,6 @@ interface ParsedPreview {
 export const QuickCaptureModal: React.FC<Props> = ({ open, onClose }) => {
   const {
     timezone,
-    preferences,
     addTask,
     addEvent,
     addHabit,
@@ -48,16 +47,15 @@ export const QuickCaptureModal: React.FC<Props> = ({ open, onClose }) => {
     onClose();
   };
 
-  const handleParse = async (e: React.FormEvent) => {
+  const handleParse = (e: React.FormEvent) => {
     e.preventDefault();
     if (!input.trim()) return;
     setParsing(true);
     setError(null);
-    setPreview(null);
     try {
-      const res = await runQuickCapture(input.trim(), timezone, preferences);
-      setPreview(res.data);
-      setMeta({ provider: res.provider, model: res.model });
+      const parsed = parseQuickCaptureLocal(input.trim(), getTodayIso(timezone));
+      setPreview(parsed);
+      setMeta({ provider: 'Local Engine', model: 'Rule-based parser' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to parse input.');
     } finally {
@@ -146,7 +144,7 @@ export const QuickCaptureModal: React.FC<Props> = ({ open, onClose }) => {
       open={open}
       onClose={resetAndClose}
       title="Quick Capture"
-      subtitle="Type a natural command and LifeOS Intelligence will parse a preview for confirmation."
+      subtitle="Type a natural command to preview and save tasks, events, habits, goals, notes, or study blocks."
     >
       <form onSubmit={handleParse} className="space-y-4">
         <div className="relative">

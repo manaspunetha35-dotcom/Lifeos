@@ -1,5 +1,5 @@
 import { auth } from './firebase';
-import { getGoogleWorkspaceSession } from './googleWorkspaceAuth';
+import { getGoogleWorkspaceSession, type GoogleServiceId } from './googleWorkspaceAuth';
 
 export type IntegrationStatusKind =
   | 'Not Connected'
@@ -35,16 +35,28 @@ export interface IntegrationsOverviewResponse {
   thirdParty: Record<ThirdPartyProviderId, ThirdPartyStatus>;
 }
 
-async function buildHeaders(includeGoogleToken = false): Promise<Record<string, string>> {
+export class IntegrationApiError extends Error {
+  readonly status: number;
+  readonly errorCode: string;
+
+  constructor(message: string, status: number, errorCode = 'REQUEST_FAILED') {
+    super(message);
+    this.name = 'IntegrationApiError';
+    this.status = status;
+    this.errorCode = errorCode;
+  }
+}
+
+async function buildHeaders(googleService?: GoogleServiceId): Promise<Record<string, string>> {
   const user = auth.currentUser;
-  if (!user) throw new Error('Sign in to LifeOS to access integrations.');
+  if (!user) throw new IntegrationApiError('Sign in to LifeOS to access integrations.', 401, 'AUTH_REQUIRED');
   const idToken = await user.getIdToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${idToken}`,
   };
-  if (includeGoogleToken) {
-    const ws = getGoogleWorkspaceSession();
+  if (googleService) {
+    const ws = getGoogleWorkspaceSession(googleService);
     if (ws.accessToken) {
       headers['X-Google-Access-Token'] = ws.accessToken;
     }
@@ -52,8 +64,8 @@ async function buildHeaders(includeGoogleToken = false): Promise<Record<string, 
   return headers;
 }
 
-async function apiJson<T>(url: string, init: RequestInit = {}, includeGoogle = false): Promise<T> {
-  const authHeaders = await buildHeaders(includeGoogle);
+async function apiJson<T>(url: string, init: RequestInit = {}, googleService?: GoogleServiceId): Promise<T> {
+  const authHeaders = await buildHeaders(googleService);
   const res = await fetch(url, {
     ...init,
     credentials: 'include',
@@ -62,9 +74,38 @@ async function apiJson<T>(url: string, init: RequestInit = {}, includeGoogle = f
       ...(init.headers || {}),
     },
   });
-  const data = await res.json().catch(() => ({}));
+  const raw = await res.text();
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('text/html') || raw.trimStart().startsWith('<')) {
+    if (res.status === 200) {
+      throw new IntegrationApiError(
+        `API endpoint ${url} returned HTML instead of JSON. Deploy the Express backend to enable /api/integrations/* routes.`,
+        502,
+        'NON_JSON_RESPONSE'
+      );
+    }
+    throw new IntegrationApiError(
+      `API endpoint ${url} returned an HTML error page (HTTP ${res.status}).`,
+      res.status,
+      'NON_JSON_RESPONSE'
+    );
+  }
+  let data: Record<string, unknown> = {};
+  if (raw.trim().length > 0) {
+    try {
+      data = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      throw new IntegrationApiError(
+        `API endpoint ${url} returned invalid non-JSON output (HTTP ${res.status}).`,
+        res.status,
+        'INVALID_JSON'
+      );
+    }
+  }
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Request failed (HTTP ${res.status})`);
+    const msg = (data.error as string | undefined) || `Request failed (HTTP ${res.status})`;
+    const code = (data.errorCode as string | undefined) || (res.status === 401 ? 'TOKEN_MISSING' : res.status === 403 ? 'PERMISSION_REQUIRED' : 'REQUEST_FAILED');
+    throw new IntegrationApiError(msg, res.status, code);
   }
   return data as T;
 }
@@ -73,19 +114,64 @@ export function fetchIntegrationsStatus() {
   return apiJson<IntegrationsOverviewResponse>('/api/integrations/status');
 }
 
-export function verifyGoogleWorkspaceToken() {
-  return apiJson<{
-    valid: boolean;
-    email?: string;
-    scopes: string[];
-    expiresInSeconds?: number;
-    services: {
-      google_calendar: IntegrationStatusKind;
-      gmail: IntegrationStatusKind;
-      google_drive: IntegrationStatusKind;
+export interface GoogleVerifyResult {
+  valid: boolean;
+  status?: IntegrationStatusKind;
+  email?: string;
+  scopes: string[];
+  expiresInSeconds?: number;
+  services: {
+    google_calendar: IntegrationStatusKind;
+    gmail: IntegrationStatusKind;
+    google_drive: IntegrationStatusKind;
+  };
+  capabilities?: {
+    google_calendar: { canRead: boolean; canWrite: boolean };
+    gmail: { canRead: boolean; canCompose: boolean };
+    google_drive: { canRead: boolean; canWrite: boolean };
+  };
+  error?: string;
+  lastSyncedAt?: string;
+}
+
+export async function verifyGoogleWorkspaceToken(service?: GoogleServiceId): Promise<GoogleVerifyResult> {
+  const ws = getGoogleWorkspaceSession(service);
+  if (!ws.accessToken) {
+    return {
+      valid: false,
+      status: ws.expired ? 'Expired' : 'Not Connected',
+      scopes: [],
+      services: {
+        google_calendar: ws.expired ? 'Expired' : 'Not Connected',
+        gmail: ws.expired ? 'Expired' : 'Not Connected',
+        google_drive: ws.expired ? 'Expired' : 'Not Connected',
+      },
+      error: ws.expired ? 'Google access token expired. Please reconnect.' : undefined,
     };
-    lastSyncedAt: string;
-  }>('/api/integrations/google/verify', { method: 'POST' }, true);
+  }
+  const authHeaders = await buildHeaders(service ?? 'gmail');
+  authHeaders['X-Google-Access-Token'] = ws.accessToken;
+  const res = await fetch('/api/integrations/google/verify', {
+    method: 'POST',
+    credentials: 'include',
+    headers: authHeaders,
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<GoogleVerifyResult>;
+  if (!res.ok || !data.valid) {
+    const fallbackStatus: IntegrationStatusKind = res.status === 401 ? 'Expired' : 'Error';
+    return {
+      valid: false,
+      status: (data.status as IntegrationStatusKind) || fallbackStatus,
+      scopes: [],
+      services: {
+        google_calendar: (data.status as IntegrationStatusKind) || fallbackStatus,
+        gmail: (data.status as IntegrationStatusKind) || fallbackStatus,
+        google_drive: (data.status as IntegrationStatusKind) || fallbackStatus,
+      },
+      error: data.error || 'Google token verification failed.',
+    };
+  }
+  return data as GoogleVerifyResult;
 }
 
 // --- Google Calendar ---
@@ -102,14 +188,14 @@ export function fetchCalendarEvents(q?: string) {
       htmlLink: string;
       attendeesCount: number;
     }>;
-  }>(`/api/integrations/google/calendar/events${qs}`, {}, true);
+  }>(`/api/integrations/google/calendar/events${qs}`, {}, 'google_calendar');
 }
 
 export function checkCalendarFreeBusy(timeMin: string, timeMax: string) {
   return apiJson<{ available: boolean; busySlots: Array<{ start: string; end: string }> }>(
     '/api/integrations/google/calendar/availability',
     { method: 'POST', body: JSON.stringify({ timeMin, timeMax }) },
-    true
+    'google_calendar'
   );
 }
 
@@ -124,7 +210,7 @@ export function createGoogleCalendarEvent(input: {
   return apiJson<{ ok: boolean; event: { id: string; title: string; htmlLink: string } }>(
     '/api/integrations/google/calendar/events',
     { method: 'POST', body: JSON.stringify({ ...input, confirmed: true }) },
-    true
+    'google_calendar'
   );
 }
 
@@ -135,7 +221,7 @@ export function updateGoogleCalendarEvent(
   return apiJson<{ ok: boolean; event: { id: string; title: string; htmlLink: string } }>(
     `/api/integrations/google/calendar/events/${encodeURIComponent(eventId)}`,
     { method: 'PATCH', body: JSON.stringify({ ...patch, confirmed: true }) },
-    true
+    'google_calendar'
   );
 }
 
@@ -143,7 +229,7 @@ export function deleteGoogleCalendarEvent(eventId: string) {
   return apiJson<{ deleted: boolean }>(
     `/api/integrations/google/calendar/events/${encodeURIComponent(eventId)}`,
     { method: 'DELETE' },
-    true
+    'google_calendar'
   );
 }
 
@@ -161,14 +247,14 @@ export function fetchGmailMessages(q?: string) {
       unread: boolean;
       labelIds: string[];
     }>;
-  }>(`/api/integrations/google/gmail/messages${qs}`, {}, true);
+  }>(`/api/integrations/google/gmail/messages${qs}`, {}, 'gmail');
 }
 
 export function createGmailDraftMessage(input: { to: string; subject: string; body: string }) {
   return apiJson<{ ok: boolean; draft: { id: string } }>(
     '/api/integrations/google/gmail/drafts',
     { method: 'POST', body: JSON.stringify(input) },
-    true
+    'gmail'
   );
 }
 
@@ -176,7 +262,7 @@ export function sendGmailApprovedMessage(input: { to: string; subject: string; b
   return apiJson<{ ok: boolean; id: string; sent: boolean }>(
     '/api/integrations/google/gmail/send',
     { method: 'POST', body: JSON.stringify({ ...input, confirmed: true }) },
-    true
+    'gmail'
   );
 }
 
@@ -193,14 +279,14 @@ export function fetchDriveFiles(q?: string) {
       size: number | null;
       webViewLink: string;
     }>;
-  }>(`/api/integrations/google/drive/files${qs}`, {}, true);
+  }>(`/api/integrations/google/drive/files${qs}`, {}, 'google_drive');
 }
 
 export function createGoogleDriveFolder(name: string, parentId?: string) {
   return apiJson<{ ok: boolean; folder: { id: string; name: string; webViewLink?: string } }>(
     '/api/integrations/google/drive/folders',
     { method: 'POST', body: JSON.stringify({ name, parentId }) },
-    true
+    'google_drive'
   );
 }
 
@@ -208,7 +294,7 @@ export function uploadGoogleDriveTextFile(input: { name: string; content: string
   return apiJson<{ ok: boolean; file: { id: string; name: string; webViewLink?: string } }>(
     '/api/integrations/google/drive/upload-text',
     { method: 'POST', body: JSON.stringify(input) },
-    true
+    'google_drive'
   );
 }
 
@@ -216,7 +302,7 @@ export function previewGoogleDriveFile(fileId: string, mimeType: string) {
   return apiJson<{ content: string; truncated: boolean }>(
     `/api/integrations/google/drive/files/${encodeURIComponent(fileId)}/preview?mimeType=${encodeURIComponent(mimeType)}`,
     {},
-    true
+    'google_drive'
   );
 }
 

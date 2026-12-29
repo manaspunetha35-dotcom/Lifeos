@@ -2,10 +2,10 @@ import React, { useMemo, useState } from 'react';
 import { Loader2, Pin, Plus, Save, Search, Sparkles, Trash2 } from 'lucide-react';
 import { useLifeOS } from '../context/LifeOSContext';
 import type { NoteItem } from '../types/lifeos';
-import { runNoteSummary } from '../shaurya/client/shauryaApi';
+import { summarizeNoteLocal } from '../lib/ruleBasedPlanner';
 
 export const NotesView: React.FC<{ globalSearch: string }> = ({ globalSearch }) => {
-  const { notes, preferences, addNote, updateNote, deleteNote, showToast } = useLifeOS();
+  const { notes, addNote, updateNote, deleteNote, showToast } = useLifeOS();
   const [selectedFolder, setSelectedFolder] = useState('All');
   const [localSearch, setLocalSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -102,10 +102,10 @@ export const NotesView: React.FC<{ globalSearch: string }> = ({ globalSearch }) 
     }
     setSummarizing(true);
     try {
-      const res = await runNoteSummary(draft.title || activeNote.title, draft.content, preferences);
-      const formatted = `${res.data.summary}\n\nKey points:\n${res.data.keyPoints.map((k) => `• ${k}`).join('\n')}`;
+      const data = summarizeNoteLocal(draft.title || activeNote.title, draft.content);
+      const formatted = `${data.summary}\n\nKey points:\n${data.keyPoints.map((k) => `• ${k}`).join('\n')}`;
       await updateNote(activeNote.id, { aiSummary: formatted });
-      showToast(`Summary saved via ${res.model}.`, 'success');
+      showToast('Local summary saved.', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Summarization failed.', 'error');
     } finally {
@@ -127,7 +127,7 @@ export const NotesView: React.FC<{ globalSearch: string }> = ({ globalSearch }) 
             Notes & Knowledge Hub
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Organize notes into folders with tags, pinning, and AI summarization
+            Organize notes into folders with tags, pinning, and local key-point extraction
           </p>
         </div>
         <button
@@ -291,7 +291,7 @@ export const NotesView: React.FC<{ globalSearch: string }> = ({ globalSearch }) 
 
               {activeNote.aiSummary && (
                 <div className="rounded-xl border border-indigo-400/25 bg-indigo-500/[0.06] p-4 text-xs leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-line">
-                  <p className="mb-1.5 font-medium text-indigo-400">Intelligence Summary</p>
+                  <p className="mb-1.5 font-medium text-indigo-400">Key-Point Summary</p>
                   {activeNote.aiSummary}
                 </div>
               )}

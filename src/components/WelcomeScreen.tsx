@@ -102,7 +102,7 @@ export const WelcomeScreen: React.FC = () => {
 
           <div className="space-y-3">
             <p className="font-display text-2xl font-medium leading-snug text-[var(--text-primary)] sm:text-3xl">
-              Your Personal AI-Powered Life Operating System
+              Your Personal Life Operating System
             </p>
             <p className="font-mono text-sm tracking-wide text-cyan-300">
               Developed by Manas Punetha
@@ -113,13 +113,13 @@ export const WelcomeScreen: React.FC = () => {
             Your life. Organized. Understood. Optimized. Unified command center for tasks, study,
             routines, fitness, balanced nutrition, private journaling, personal finance, workspaces,
             and the built-in{' '}
-            <span className="font-semibold text-[var(--text-primary)]">LifeOS Intelligence Engine</span>{' '}
-            grounded strictly in your real records.
+            <span className="font-semibold text-[var(--text-primary)]">Rule-Based Planning Engine</span>{' '}
+            powered directly by your real records.
           </p>
 
           <div className="grid w-full max-w-xl grid-cols-1 gap-3 pt-2 sm:grid-cols-3">
             {[
-              { icon: Cpu, title: 'Intelligence Engine', desc: 'Planning, analytics & PDF reports' },
+              { icon: Cpu, title: 'Smart Planner', desc: 'Daily, weekly, routine & study plans' },
               { icon: ShieldCheck, title: 'Private by Design', desc: 'Owner-isolated cloud storage' },
               { icon: KeyRound, title: 'Multi-Role OS', desc: 'Student, creator, work & wellness' },
             ].map((item) => (

@@ -21,6 +21,8 @@ export type NavSection =
   | 'professional'
   | 'reports'
   | 'analytics'
+  | 'focus'
+  | 'recycle_bin'
   | 'about'
   | 'settings';
 

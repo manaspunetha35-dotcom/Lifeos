@@ -31,6 +31,14 @@ import {
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import { clampId, clampNumber, clampStr, clampTags, LIMITS } from '../lib/validation';
 import { getTodayIso } from '../lib/dates';
+import { pushToRecycleBin } from '../lib/recycleBin';
+import {
+  clearOfflineQueue,
+  enqueueOfflineChange,
+  getOfflineQueue,
+  readOfflineSnapshot,
+  saveOfflineSnapshot,
+} from '../lib/offlineSync';
 import type {
   AlarmItem,
   AutomationRuleItem,
@@ -287,6 +295,20 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const uid = user?.uid ?? null;
 
+  // Save live tasks/notes snapshot for offline reading
+  useEffect(() => {
+    if (!uid || dataLoading) return;
+    if (tasks.length === 0 && notes.length === 0 && !navigator.onLine) {
+      const snap = readOfflineSnapshot(uid);
+      if (snap.tasks.length > 0) setTasks(snap.tasks);
+      if (snap.notes.length > 0) setNotes(snap.notes);
+      return;
+    }
+    if (navigator.onLine) {
+      saveOfflineSnapshot(uid, tasks, notes);
+    }
+  }, [dataLoading, notes, tasks, uid]);
+
   useEffect(() => {
     if (!authReady || !uid) return;
     setDataLoading(true);
@@ -517,8 +539,8 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (!preferences) {
           await setDoc(ref, {
             ownerId,
-            primaryProvider: patch.primaryProvider ?? 'none',
-            primaryModel: clampStr(patch.primaryModel || 'unavailable', 100),
+            primaryProvider: patch.primaryProvider ?? 'gemini',
+            primaryModel: clampStr(patch.primaryModel || 'local-planner', 100),
             backupProvider: patch.backupProvider ?? 'none',
             backupModel: clampStr(patch.backupModel || '', 100),
             personalityTone: patch.personalityTone ?? 'balanced',
@@ -632,64 +654,131 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const deleteRecord = useCallback(async (colName: string, id: string) => {
     try {
+      if (colName === 'journalEntries' && auth.currentUser?.uid) {
+        const target = journalEntries.find((j) => j.id === id);
+        if (target) {
+          pushToRecycleBin(auth.currentUser.uid, {
+            originalId: target.id,
+            kind: 'journal',
+            title: target.title || 'Journal entry',
+            payload: {
+              date: target.date,
+              title: target.title,
+              reflection: target.reflection,
+              activities: target.activities,
+              achievements: target.achievements,
+              mood: target.mood,
+            },
+          });
+        }
+      }
       await deleteDoc(doc(db, colName, id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `${colName}/${id}`);
     }
-  }, []);
+  }, [journalEntries]);
 
   // V1 typed CRUD (kept for seamless backward compatibility + credit awards)
   const addTask = useCallback<LifeOSContextValue['addTask']>(
     async (input) => {
       const ownerId = requireUid();
+      const normalized = {
+        ownerId,
+        title: clampStr(input.title, LIMITS.TASK_TITLE),
+        description: clampStr(input.description, LIMITS.TASK_DESC),
+        priority: input.priority,
+        category: clampStr(input.category || 'Personal', LIMITS.CATEGORY),
+        dueDate: clampStr(input.dueDate, 32),
+        dueTime: clampStr(input.dueTime, 16),
+        completed: Boolean(input.completed),
+        completedAt: input.completedAt ? clampStr(input.completedAt, 40) : '',
+        goalId: clampId(input.goalId),
+        source: input.source ?? 'manual',
+      };
+      if (!navigator.onLine) {
+        const tempId = `offline_task_${Date.now()}`;
+        enqueueOfflineChange(ownerId, { entity: 'task', action: 'create', payload: normalized });
+        setTasks((prev) => {
+          const next = [{ id: tempId, ...normalized, createdAt: null, updatedAt: null }, ...prev];
+          saveOfflineSnapshot(ownerId, next, notes);
+          return next;
+        });
+        return tempId;
+      }
       const ref = await addDoc(
         collection(db, 'tasks'),
         stripUndefined({
-          ownerId,
-          title: clampStr(input.title, LIMITS.TASK_TITLE),
-          description: clampStr(input.description, LIMITS.TASK_DESC),
-          priority: input.priority,
-          category: clampStr(input.category || 'Personal', LIMITS.CATEGORY),
-          dueDate: clampStr(input.dueDate, 32),
-          dueTime: clampStr(input.dueTime, 16),
-          completed: Boolean(input.completed),
-          completedAt: input.completedAt ? clampStr(input.completedAt, 40) : '',
-          goalId: clampId(input.goalId),
-          source: input.source ?? 'manual',
+          ...normalized,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         })
       );
       return ref.id;
     },
-    [requireUid]
+    [notes, requireUid]
   );
 
   const updateTask = useCallback<LifeOSContextValue['updateTask']>(async (id, patch) => {
+    const cleanPatch = stripUndefined({
+      title: patch.title !== undefined ? clampStr(patch.title, LIMITS.TASK_TITLE) : undefined,
+      description: patch.description !== undefined ? clampStr(patch.description, LIMITS.TASK_DESC) : undefined,
+      priority: patch.priority,
+      category: patch.category !== undefined ? clampStr(patch.category, LIMITS.CATEGORY) : undefined,
+      dueDate: patch.dueDate !== undefined ? clampStr(patch.dueDate, 32) : undefined,
+      dueTime: patch.dueTime !== undefined ? clampStr(patch.dueTime, 16) : undefined,
+      completed: patch.completed,
+      completedAt: patch.completedAt !== undefined ? clampStr(patch.completedAt, 40) : undefined,
+      goalId: patch.goalId !== undefined ? clampId(patch.goalId) : undefined,
+      source: patch.source,
+    });
+    if (!navigator.onLine && auth.currentUser?.uid) {
+      enqueueOfflineChange(auth.currentUser.uid, {
+        entity: 'task',
+        action: 'update',
+        targetId: id,
+        payload: cleanPatch as Record<string, unknown>,
+      });
+      setTasks((prev) => {
+        const next = prev.map((t) => (t.id === id ? { ...t, ...cleanPatch } : t));
+        saveOfflineSnapshot(auth.currentUser?.uid, next, notes);
+        return next;
+      });
+      return;
+    }
     await updateDoc(
       doc(db, 'tasks', id),
       stripUndefined({
-        title: patch.title !== undefined ? clampStr(patch.title, LIMITS.TASK_TITLE) : undefined,
-        description: patch.description !== undefined ? clampStr(patch.description, LIMITS.TASK_DESC) : undefined,
-        priority: patch.priority,
-        category: patch.category !== undefined ? clampStr(patch.category, LIMITS.CATEGORY) : undefined,
-        dueDate: patch.dueDate !== undefined ? clampStr(patch.dueDate, 32) : undefined,
-        dueTime: patch.dueTime !== undefined ? clampStr(patch.dueTime, 16) : undefined,
-        completed: patch.completed,
-        completedAt: patch.completedAt !== undefined ? clampStr(patch.completedAt, 40) : undefined,
-        goalId: patch.goalId !== undefined ? clampId(patch.goalId) : undefined,
-        source: patch.source,
+        ...cleanPatch,
         updatedAt: serverTimestamp(),
       })
     );
     if (patch.completed === true) {
       void awardCredits(10, 'Completed a task', 'tasks');
     }
-  }, [awardCredits]);
+  }, [awardCredits, notes]);
 
   const deleteTask = useCallback(async (id: string) => {
+    const target = tasks.find((t) => t.id === id);
+    if (target && auth.currentUser?.uid) {
+      pushToRecycleBin(auth.currentUser.uid, {
+        originalId: target.id,
+        kind: 'task',
+        title: target.title,
+        payload: {
+          title: target.title,
+          description: target.description,
+          priority: target.priority,
+          category: target.category,
+          dueDate: target.dueDate,
+          dueTime: target.dueTime,
+          completed: target.completed,
+          completedAt: target.completedAt,
+          goalId: target.goalId,
+        },
+      });
+    }
     await deleteDoc(doc(db, 'tasks', id));
-  }, []);
+  }, [tasks]);
 
   const addRoutine = useCallback<LifeOSContextValue['addRoutine']>(
     async (input) => {
@@ -764,8 +853,23 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   const deleteHabit = useCallback(async (id: string) => {
+    const target = habits.find((h) => h.id === id);
+    if (target && auth.currentUser?.uid) {
+      pushToRecycleBin(auth.currentUser.uid, {
+        originalId: target.id,
+        kind: 'habit',
+        title: target.title,
+        payload: {
+          title: target.title,
+          category: target.category,
+          targetPerWeek: target.targetPerWeek,
+          color: target.color,
+          completedDates: target.completedDates,
+        },
+      });
+    }
     await deleteDoc(doc(db, 'habits', id));
-  }, []);
+  }, [habits]);
 
   const addGoal = useCallback<LifeOSContextValue['addGoal']>(
     async (input) => {
@@ -809,8 +913,26 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [awardCredits]);
 
   const deleteGoal = useCallback(async (id: string) => {
+    const target = goals.find((g) => g.id === id);
+    if (target && auth.currentUser?.uid) {
+      pushToRecycleBin(auth.currentUser.uid, {
+        originalId: target.id,
+        kind: 'goal',
+        title: target.title,
+        payload: {
+          title: target.title,
+          description: target.description,
+          horizon: target.horizon,
+          category: target.category,
+          deadline: target.deadline,
+          progress: target.progress,
+          milestones: target.milestones,
+          aiPlanSummary: target.aiPlanSummary,
+        },
+      });
+    }
     await deleteDoc(doc(db, 'goals', id));
-  }, []);
+  }, [goals]);
 
   const addSubject = useCallback<LifeOSContextValue['addSubject']>(
     async (input) => {
@@ -901,7 +1023,7 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const addNote = useCallback<LifeOSContextValue['addNote']>(
     async (input) => {
       const ownerId = requireUid();
-      const ref = await addDoc(collection(db, 'notes'), {
+      const normalized = {
         ownerId,
         title: clampStr(input.title, LIMITS.NOTE_TITLE),
         content: clampStr(input.content, LIMITS.NOTE_CONTENT),
@@ -909,32 +1031,78 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         tags: clampTags(input.tags),
         pinned: Boolean(input.pinned),
         aiSummary: clampStr(input.aiSummary, LIMITS.SUMMARY),
+      };
+      if (!navigator.onLine) {
+        const tempId = `offline_note_${Date.now()}`;
+        enqueueOfflineChange(ownerId, { entity: 'note', action: 'create', payload: normalized });
+        setNotes((prev) => {
+          const next = [{ id: tempId, ...normalized, createdAt: null, updatedAt: null }, ...prev];
+          saveOfflineSnapshot(ownerId, tasks, next);
+          return next;
+        });
+        return tempId;
+      }
+      const ref = await addDoc(collection(db, 'notes'), {
+        ...normalized,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       return ref.id;
     },
-    [requireUid]
+    [requireUid, tasks]
   );
 
   const updateNote = useCallback<LifeOSContextValue['updateNote']>(async (id, patch) => {
+    const cleanPatch = stripUndefined({
+      title: patch.title !== undefined ? clampStr(patch.title, LIMITS.NOTE_TITLE) : undefined,
+      content: patch.content !== undefined ? clampStr(patch.content, LIMITS.NOTE_CONTENT) : undefined,
+      folder: patch.folder !== undefined ? clampStr(patch.folder, LIMITS.NOTE_FOLDER) : undefined,
+      tags: patch.tags ? clampTags(patch.tags) : undefined,
+      pinned: patch.pinned,
+      aiSummary: patch.aiSummary !== undefined ? clampStr(patch.aiSummary, LIMITS.SUMMARY) : undefined,
+    });
+    if (!navigator.onLine && auth.currentUser?.uid) {
+      enqueueOfflineChange(auth.currentUser.uid, {
+        entity: 'note',
+        action: 'update',
+        targetId: id,
+        payload: cleanPatch as Record<string, unknown>,
+      });
+      setNotes((prev) => {
+        const next = prev.map((n) => (n.id === id ? { ...n, ...cleanPatch } : n));
+        saveOfflineSnapshot(auth.currentUser?.uid, tasks, next);
+        return next;
+      });
+      return;
+    }
     await updateDoc(
       doc(db, 'notes', id),
       stripUndefined({
-        title: patch.title !== undefined ? clampStr(patch.title, LIMITS.NOTE_TITLE) : undefined,
-        content: patch.content !== undefined ? clampStr(patch.content, LIMITS.NOTE_CONTENT) : undefined,
-        folder: patch.folder !== undefined ? clampStr(patch.folder, LIMITS.NOTE_FOLDER) : undefined,
-        tags: patch.tags ? clampTags(patch.tags) : undefined,
-        pinned: patch.pinned,
-        aiSummary: patch.aiSummary !== undefined ? clampStr(patch.aiSummary, LIMITS.SUMMARY) : undefined,
+        ...cleanPatch,
         updatedAt: serverTimestamp(),
       })
     );
-  }, []);
+  }, [tasks]);
 
   const deleteNote = useCallback(async (id: string) => {
+    const target = notes.find((n) => n.id === id);
+    if (target && auth.currentUser?.uid) {
+      pushToRecycleBin(auth.currentUser.uid, {
+        originalId: target.id,
+        kind: 'note',
+        title: target.title,
+        payload: {
+          title: target.title,
+          content: target.content,
+          folder: target.folder,
+          tags: target.tags,
+          pinned: target.pinned,
+          aiSummary: target.aiSummary,
+        },
+      });
+    }
     await deleteDoc(doc(db, 'notes', id));
-  }, []);
+  }, [notes]);
 
   const addEvent = useCallback<LifeOSContextValue['addEvent']>(
     async (input) => {
@@ -975,8 +1143,69 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   const deleteEvent = useCallback(async (id: string) => {
+    const target = events.find((e) => e.id === id);
+    if (target && auth.currentUser?.uid) {
+      pushToRecycleBin(auth.currentUser.uid, {
+        originalId: target.id,
+        kind: 'event',
+        title: target.title,
+        payload: {
+          title: target.title,
+          date: target.date,
+          startTime: target.startTime,
+          endTime: target.endTime,
+          category: target.category,
+          description: target.description,
+          linkedTaskId: target.linkedTaskId,
+          linkedGoalId: target.linkedGoalId,
+        },
+      });
+    }
     await deleteDoc(doc(db, 'events', id));
-  }, []);
+  }, [events]);
+
+  // Flush queued offline task/note changes when connection returns
+  useEffect(() => {
+    if (!uid) return;
+    const syncQueue = async () => {
+      if (!navigator.onLine) return;
+      const queue = getOfflineQueue(uid);
+      if (queue.length === 0) return;
+      let synced = 0;
+      for (const item of queue) {
+        try {
+          if (item.entity === 'task' && item.action === 'create') {
+            await addDoc(
+              collection(db, 'tasks'),
+              stripUndefined({ ...item.payload, ownerId: uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
+            );
+            synced++;
+          } else if (item.entity === 'task' && item.action === 'update' && item.targetId && !item.targetId.startsWith('offline_')) {
+            await updateDoc(doc(db, 'tasks', item.targetId), stripUndefined({ ...item.payload, updatedAt: serverTimestamp() }));
+            synced++;
+          } else if (item.entity === 'note' && item.action === 'create') {
+            await addDoc(
+              collection(db, 'notes'),
+              stripUndefined({ ...item.payload, ownerId: uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
+            );
+            synced++;
+          } else if (item.entity === 'note' && item.action === 'update' && item.targetId && !item.targetId.startsWith('offline_')) {
+            await updateDoc(doc(db, 'notes', item.targetId), stripUndefined({ ...item.payload, updatedAt: serverTimestamp() }));
+            synced++;
+          }
+        } catch {
+          // Keep continuing best-effort
+        }
+      }
+      clearOfflineQueue(uid);
+      if (synced > 0) {
+        showToast(`Synced ${synced} offline change${synced === 1 ? '' : 's'} to LifeOS.`, 'success');
+      }
+    };
+    window.addEventListener('online', syncQueue);
+    void syncQueue();
+    return () => window.removeEventListener('online', syncQueue);
+  }, [showToast, uid]);
 
   const addMemory = useCallback<LifeOSContextValue['addMemory']>(
     async (input) => {
@@ -1028,8 +1257,8 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const ref = await addDoc(collection(db, 'conversations'), {
         ownerId,
         title: clampStr(title || 'New conversation', 160),
-        lastProvider: preferences?.primaryProvider ?? 'none',
-        lastModel: preferences?.primaryModel ?? 'unavailable',
+        lastProvider: 'none',
+        lastModel: 'rule-based',
         messageCount: 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1214,7 +1443,7 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return JSON.stringify(
       {
         exportedAt: new Date().toISOString(),
-        appVersion: '3.0.0',
+        appVersion: '3.1.0',
         developer: 'Manas Punetha',
         profile,
         preferences,

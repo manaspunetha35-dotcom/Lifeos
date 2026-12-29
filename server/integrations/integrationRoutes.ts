@@ -94,6 +94,30 @@ function getGoogleToken(req: Request): string | null {
   return null;
 }
 
+function sendGoogleApiError(res: Response, err: unknown, fallback: string, serviceLabel: string) {
+  const rawStatus =
+    err && typeof err === 'object' && 'statusCode' in err && typeof (err as { statusCode?: unknown }).statusCode === 'number'
+      ? (err as { statusCode: number }).statusCode
+      : 502;
+  const msg = err instanceof Error ? err.message : fallback;
+  const lower = msg.toLowerCase();
+  const isAuth = rawStatus === 401 || lower.includes('invalid credentials') || lower.includes('unauthenticated');
+  const isPerm =
+    rawStatus === 403 ||
+    lower.includes('insufficient authentication scopes') ||
+    lower.includes('insufficient permission') ||
+    lower.includes('has not been used in project') ||
+    lower.includes('access not configured');
+  const status = isAuth ? 401 : isPerm ? 403 : rawStatus >= 400 && rawStatus < 600 ? rawStatus : 502;
+  const errorCode = isAuth ? 'TOKEN_EXPIRED' : isPerm ? 'PERMISSION_REQUIRED' : 'GOOGLE_API_ERROR';
+  const friendly = isAuth
+    ? `${serviceLabel} session expired or invalid. Please reconnect Google.`
+    : isPerm
+    ? `${serviceLabel} permission required or API not enabled: ${msg}`
+    : msg;
+  res.status(status).json({ error: friendly, errorCode });
+}
+
 function requireThirdPartyToken(req: AuthedRequest, res: Response, provider: ThirdPartyProvider): string | null {
   const uid = req.user?.uid;
   if (!uid) {
@@ -173,26 +197,56 @@ export function createIntegrationRouter(
   router.post('/google/verify', requireAuth, async (req: AuthedRequest, res: Response) => {
     const token = getGoogleToken(req);
     if (!token) {
-      res.status(401).json({ valid: false, status: 'Not Connected', error: 'No Google Workspace access token provided.' });
+      res.status(401).json({
+        valid: false,
+        status: 'Not Connected',
+        errorCode: 'TOKEN_MISSING',
+        error: 'No Google access token provided. Click Connect Google to authorize.',
+      });
       return;
     }
     const info = await verifyGoogleAccessToken(token);
     if (!info.valid) {
-      res.status(401).json({ valid: false, status: 'Expired', error: info.error });
+      res.status(401).json({
+        valid: false,
+        status: 'Expired',
+        errorCode: 'TOKEN_EXPIRED',
+        error: info.error || 'Google access token expired or invalid. Please reconnect.',
+      });
       return;
     }
-    const hasCal = info.scopes.some((s) => s.includes('calendar'));
-    const hasGmail = info.scopes.some((s) => s.includes('gmail'));
-    const hasDrive = info.scopes.some((s) => s.includes('drive'));
+    const hasCalRead = info.scopes.some(
+      (s) => s.includes('/calendar.readonly') || s.includes('/calendar.events') || s.endsWith('/calendar')
+    );
+    const hasCalWrite = info.scopes.some(
+      (s) => s.includes('/calendar.events') || s.endsWith('/calendar')
+    );
+    const hasGmailRead = info.scopes.some(
+      (s) => s.includes('/gmail.readonly') || s.includes('/gmail.modify') || s.includes('mail.google.com')
+    );
+    const hasGmailCompose = info.scopes.some(
+      (s) => s.includes('/gmail.compose') || s.includes('/gmail.send') || s.includes('/gmail.modify') || s.includes('mail.google.com')
+    );
+    const hasDriveRead = info.scopes.some(
+      (s) => s.includes('/drive.readonly') || s.includes('/drive.file') || s.endsWith('/drive')
+    );
+    const hasDriveWrite = info.scopes.some(
+      (s) => s.includes('/drive.file') || s.endsWith('/drive')
+    );
     res.json({
       valid: true,
       email: info.email,
       scopes: info.scopes,
       expiresInSeconds: info.expiresInSeconds,
       services: {
-        google_calendar: hasCal ? 'Connected' : 'Permission Required',
-        gmail: hasGmail ? 'Connected' : 'Permission Required',
-        google_drive: hasDrive ? 'Connected' : 'Permission Required',
+        google_calendar: hasCalRead ? 'Connected' : 'Permission Required',
+        gmail: hasGmailRead ? 'Connected' : 'Permission Required',
+        google_drive: hasDriveRead ? 'Connected' : 'Permission Required',
+      },
+      capabilities: {
+        google_calendar: { canRead: hasCalRead, canWrite: hasCalWrite },
+        gmail: { canRead: hasGmailRead, canCompose: hasGmailCompose },
+        google_drive: { canRead: hasDriveRead, canWrite: hasDriveWrite },
       },
       lastSyncedAt: new Date().toISOString(),
     });
@@ -214,8 +268,7 @@ export function createIntegrationRouter(
       });
       res.json({ events });
     } catch (err) {
-      const status = (err as { statusCode?: number }).statusCode === 401 ? 401 : 502;
-      res.status(status).json({ error: err instanceof Error ? err.message : 'Calendar read failed.' });
+      sendGoogleApiError(res, err, 'Calendar read failed.', 'Google Calendar');
     }
   });
 
@@ -234,7 +287,7 @@ export function createIntegrationRouter(
       const result = await checkCalendarAvailability(token, parsed.data.timeMin, parsed.data.timeMax);
       res.json(result);
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Availability check failed.' });
+      sendGoogleApiError(res, err, 'Availability check failed.', 'Google Calendar');
     }
   });
 
@@ -263,7 +316,7 @@ export function createIntegrationRouter(
       const created = await createCalendarEvent(token, parsed.data);
       res.json({ ok: true, event: created });
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to create event.' });
+      sendGoogleApiError(res, err, 'Failed to create event.', 'Google Calendar');
     }
   });
 
@@ -292,7 +345,7 @@ export function createIntegrationRouter(
       const updated = await updateCalendarEvent(token, String(req.params['eventId']), parsed.data);
       res.json({ ok: true, event: updated });
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to update event.' });
+      sendGoogleApiError(res, err, 'Failed to update event.', 'Google Calendar');
     }
   });
 
@@ -306,7 +359,7 @@ export function createIntegrationRouter(
       const out = await deleteCalendarEvent(token, String(req.params['eventId']));
       res.json(out);
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to delete event.' });
+      sendGoogleApiError(res, err, 'Failed to delete event.', 'Google Calendar');
     }
   });
 
@@ -324,8 +377,7 @@ export function createIntegrationRouter(
       });
       res.json({ messages });
     } catch (err) {
-      const status = (err as { statusCode?: number }).statusCode === 401 ? 401 : 502;
-      res.status(status).json({ error: err instanceof Error ? err.message : 'Gmail read failed.' });
+      sendGoogleApiError(res, err, 'Gmail read failed.', 'Gmail');
     }
   });
 
@@ -350,7 +402,7 @@ export function createIntegrationRouter(
       const draft = await createGmailDraft(token, parsed.data);
       res.json({ ok: true, draft });
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to save draft.' });
+      sendGoogleApiError(res, err, 'Failed to save draft.', 'Gmail');
     }
   });
 
@@ -376,7 +428,7 @@ export function createIntegrationRouter(
       const sent = await sendGmailMessage(token, parsed.data);
       res.json({ ok: true, ...sent });
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to send email.' });
+      sendGoogleApiError(res, err, 'Failed to send email.', 'Gmail');
     }
   });
 
@@ -405,7 +457,7 @@ export function createIntegrationRouter(
       );
       res.json(out);
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to organize email.' });
+      sendGoogleApiError(res, err, 'Failed to organize email.', 'Gmail');
     }
   });
 
@@ -423,8 +475,7 @@ export function createIntegrationRouter(
       });
       res.json({ files });
     } catch (err) {
-      const status = (err as { statusCode?: number }).statusCode === 401 ? 401 : 502;
-      res.status(status).json({ error: err instanceof Error ? err.message : 'Drive listing failed.' });
+      sendGoogleApiError(res, err, 'Drive listing failed.', 'Google Drive');
     }
   });
 
@@ -445,7 +496,7 @@ export function createIntegrationRouter(
       const folder = await createDriveFolder(token, parsed.data.name, parsed.data.parentId);
       res.json({ ok: true, folder });
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to create folder.' });
+      sendGoogleApiError(res, err, 'Failed to create folder.', 'Google Drive');
     }
   });
 
@@ -471,7 +522,7 @@ export function createIntegrationRouter(
       const file = await uploadDriveTextFile(token, parsed.data);
       res.json({ ok: true, file });
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to upload file.' });
+      sendGoogleApiError(res, err, 'Failed to upload file.', 'Google Drive');
     }
   });
 
@@ -486,7 +537,7 @@ export function createIntegrationRouter(
       const preview = await previewDriveFile(token, String(req.params['fileId']), mimeType);
       res.json(preview);
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Preview unavailable for this file type.' });
+      sendGoogleApiError(res, err, 'Preview unavailable for this file type.', 'Google Drive');
     }
   });
 

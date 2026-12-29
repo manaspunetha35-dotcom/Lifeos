@@ -38,7 +38,13 @@ import {
   previewGoogleDriveFile,
   sendGmailApprovedMessage,
   uploadGoogleDriveTextFile,
+  IntegrationApiError,
 } from '../lib/integrationsApi';
+import {
+  connectGoogleServicePopup,
+  getGoogleWorkspaceSession,
+  type GoogleServiceId,
+} from '../lib/googleWorkspaceAuth';
 import { useLifeOS } from '../context/LifeOSContext';
 
 export type ExplorerService =
@@ -58,6 +64,8 @@ export const IntegrationExplorer: React.FC<Props> = ({ service, onClose }) => {
   const { timezone, showToast, logAuditEvent } = useLifeOS();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [needsGoogleAuth, setNeedsGoogleAuth] = useState(false);
+  const [connectingGoogle, setConnectingGoogle] = useState(false);
   const [queryText, setQueryText] = useState('');
 
   // Calendar state
@@ -111,17 +119,41 @@ export const IntegrationExplorer: React.FC<Props> = ({ service, onClose }) => {
   const [discordDraft, setDiscordDraft] = useState('');
   const [confirmDiscord, setConfirmDiscord] = useState(false);
 
+  const isGoogleService =
+    service === 'google_calendar' || service === 'gmail' || service === 'google_drive';
+
   const run = async (fn: () => Promise<void>) => {
     setError(null);
+    setNeedsGoogleAuth(false);
     setLoading(true);
     try {
       await fn();
     } catch (err) {
+      if (err instanceof IntegrationApiError && (err.status === 401 || err.status === 403) && isGoogleService) {
+        setNeedsGoogleAuth(true);
+      }
       setError(err instanceof Error ? err.message : 'Request failed.');
     } finally {
       setLoading(false);
     }
   };
+
+  const handleReconnectGoogle = async () => {
+    if (!isGoogleService) return;
+    setConnectingGoogle(true);
+    setError(null);
+    try {
+      await connectGoogleServicePopup(service as GoogleServiceId);
+      setNeedsGoogleAuth(false);
+      showToast('Google authorization updated.', 'success');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Google sign-in was cancelled.');
+    } finally {
+      setConnectingGoogle(false);
+    }
+  };
+
+  const googleTokenMissing = isGoogleService && !getGoogleWorkspaceSession(service as GoogleServiceId).accessToken;
 
   const titleMap: Record<ExplorerService, { label: string; icon: React.ComponentType<{ className?: string }> }> = {
     google_calendar: { label: 'Google Calendar Explorer', icon: Calendar },
@@ -145,9 +177,23 @@ export const IntegrationExplorer: React.FC<Props> = ({ service, onClose }) => {
         </button>
       </div>
 
-      {error && (
-        <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-          {error}
+      {(error || googleTokenMissing || needsGoogleAuth) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200">
+          <span>
+            {error ||
+              `No active access token for ${titleMap[service].label.replace(' Explorer', '')}. Connect Google to load live data.`}
+          </span>
+          {isGoogleService && (
+            <button
+              type="button"
+              onClick={() => void handleReconnectGoogle()}
+              disabled={connectingGoogle}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-50"
+            >
+              {connectingGoogle && <Loader2 className="h-3 w-3 animate-spin" />}
+              Connect Google
+            </button>
+          )}
         </div>
       )}
 
@@ -319,7 +365,10 @@ export const IntegrationExplorer: React.FC<Props> = ({ service, onClose }) => {
             ))}
           </div>
           <div className="rounded-xl border border-white/10 bg-slate-950/35 p-3 space-y-2">
-            <p className="font-semibold text-cyan-200">Draft or Send Email (Approval Required to Send)</p>
+            <p className="font-semibold text-cyan-200">Draft or Send Email (Requires Compose Permission)</p>
+            <p className="text-[11px] text-amber-200/85">
+              Currently authorized for read & search only (<code className="font-mono">gmail.readonly</code>). Saving drafts or sending emails requires granting compose permission.
+            </p>
             <div className="grid gap-2 sm:grid-cols-2">
               <input value={mailTo} onChange={(e) => setMailTo(e.target.value)} placeholder="recipient@example.com" className="glass-input rounded-lg px-3 py-1.5" />
               <input value={mailSubject} onChange={(e) => setMailSubject(e.target.value)} placeholder="Subject" className="glass-input rounded-lg px-3 py-1.5" />

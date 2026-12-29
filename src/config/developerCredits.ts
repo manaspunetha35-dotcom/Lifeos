@@ -37,8 +37,9 @@ export const DEVELOPER_PROFILE = {
   name: 'Manas Punetha',
   initials: 'MP',
   role: 'Founder & Developer of LifeOS',
-  /** Add a verified image path or URL here later (e.g. '/developer-photo.jpg'). */
-  photoUrl: '',
+  /** Verified developer photo stored in /public/assets/aistudio/image_6cfa1f7a.png. */
+  photoUrl: '/assets/aistudio/image_6cfa1f7a.png',
+  contactEmail: 'punethamanas23@gmail.com',
   biography:
     'An aspiring technology creator passionate about artificial intelligence, software development, futuristic interfaces and building innovative digital products.',
   vision:
@@ -51,7 +52,7 @@ export const DEVELOPER_PROFILE = {
     { id: 'linkedin', label: 'LinkedIn', url: '' },
     { id: 'x', label: 'X / Twitter', url: '' },
     { id: 'website', label: 'Website', url: '' },
-    { id: 'email', label: 'Email', url: '' },
+    { id: 'email', label: 'Email', url: 'mailto:punethamanas23@gmail.com' },
   ] as DeveloperSocialLink[],
 };
 

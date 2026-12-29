@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Camera, Plus, Shield, Sparkles, Trash2, Utensils } from 'lucide-react';
 import { useLifeOS } from '../context/LifeOSContext';
 import { compressImageFile } from '../lib/imageCompress';
-import { runMealAnalyze } from '../shaurya/client/shauryaApi';
+import { analyzeMealLocal } from '../lib/ruleBasedPlanner';
 import { getTodayIso } from '../lib/dates';
 import type { ImageAttachment } from '../types/lifeos';
 
@@ -10,9 +10,7 @@ export const NutritionView: React.FC = () => {
   const {
     mealLogs,
     profile,
-    preferences,
     isUnder18,
-    language,
     addRecord,
     deleteRecord,
     awardCredits,
@@ -48,29 +46,26 @@ export const NutritionView: React.FC = () => {
     }
   };
 
-  const handleAnalyze = async () => {
-    if (!foodText.trim() && !photo) {
-      setError('Describe your meal or upload a meal photo first.');
+  const handleAnalyze = () => {
+    if (!foodText.trim()) {
+      setError('Describe your meal first for local food-group and allergy checks.');
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      const res = await runMealAnalyze({
+      const data = analyzeMealLocal({
         foodText,
         mealType,
         dietaryPrefs: profile?.dietaryPrefs,
         allergies: profile?.allergies,
-        ageRange: profile?.ageRange,
-        language,
-        images: photo ? [photo] : undefined,
-        prefs: preferences,
+        isUnder18,
       });
-      setAnalysis(res.data);
-      setFoodText(res.data.identifiedMeal);
-      showToast('Meal analyzed with educational guidance.', 'success');
+      setAnalysis(data);
+      setFoodText(data.identifiedMeal);
+      showToast('Meal checked locally for food groups and allergies.', 'success');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Meal analysis failed.');
+      setError(err instanceof Error ? err.message : 'Meal check failed.');
     } finally {
       setBusy(false);
     }
@@ -152,7 +147,7 @@ export const NutritionView: React.FC = () => {
             onClick={handleAnalyze}
             className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
           >
-            <Sparkles className="h-3.5 w-3.5" /> {busy ? 'Analyzing...' : 'Analyze with Intelligence'}
+            <Sparkles className="h-3.5 w-3.5" /> {busy ? 'Checking...' : 'Check Food Groups'}
           </button>
           <button
             type="button"

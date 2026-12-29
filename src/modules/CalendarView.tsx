@@ -1,9 +1,16 @@
-import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Bell, ChevronLeft, ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useLifeOS } from '../context/LifeOSContext';
 import { Modal } from '../components/Modal';
 import type { CalendarEventItem } from '../types/lifeos';
 import { formatReadableDate, getOffsetDateIso, getTodayIso } from '../lib/dates';
+import {
+  getEventReminders,
+  hasReminderFired,
+  markReminderFired,
+  setEventReminder,
+  type ReminderLeadMinutes,
+} from '../lib/eventReminders';
 
 export const CalendarView: React.FC = () => {
   const { events, tasks, goals, timezone, addEvent, updateEvent, deleteEvent, showToast } = useLifeOS();
@@ -12,6 +19,8 @@ export const CalendarView: React.FC = () => {
   const [selectedIso, setSelectedIso] = useState(todayIso);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CalendarEventItem | null>(null);
+
+  const [reminders, setReminders] = useState<Record<string, ReminderLeadMinutes>>(() => getEventReminders());
 
   const [form, setForm] = useState({
     title: '',
@@ -22,7 +31,39 @@ export const CalendarView: React.FC = () => {
     description: '',
     linkedTaskId: '',
     linkedGoalId: '',
+    reminderMinutes: 15 as ReminderLeadMinutes,
   });
+
+  useEffect(() => {
+    const checkReminders = () => {
+      const map = getEventReminders();
+      const now = new Date();
+      for (const ev of events) {
+        const lead = map[ev.id];
+        if (!lead) continue;
+        if (hasReminderFired(ev.id, ev.date, ev.startTime)) continue;
+        const [y, m, d] = ev.date.split('-').map(Number);
+        const [hh, mm] = ev.startTime.split(':').map(Number);
+        if (!y || !m || !d || Number.isNaN(hh) || Number.isNaN(mm)) continue;
+        const startMs = new Date(y, m - 1, d, hh, mm).getTime();
+        const diffMin = (startMs - now.getTime()) / 60_000;
+        if (diffMin <= lead && diffMin >= -5) {
+          markReminderFired(ev.id, ev.date, ev.startTime);
+          showToast(`Reminder: "${ev.title}" starts at ${ev.startTime}.`, 'info');
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            try {
+              new Notification(`LifeOS Event Reminder`, { body: `${ev.title} at ${ev.startTime}` });
+            } catch {
+              // Ignore
+            }
+          }
+        }
+      }
+    };
+    checkReminders();
+    const id = window.setInterval(checkReminders, 30_000);
+    return () => window.clearInterval(id);
+  }, [events, showToast]);
 
   const [curYear, curMonth] = selectedIso.split('-').map(Number);
 
@@ -79,6 +120,7 @@ export const CalendarView: React.FC = () => {
       description: '',
       linkedTaskId: '',
       linkedGoalId: '',
+      reminderMinutes: 15,
     });
     setModalOpen(true);
   };
@@ -94,6 +136,7 @@ export const CalendarView: React.FC = () => {
       description: e.description || '',
       linkedTaskId: e.linkedTaskId || '',
       linkedGoalId: e.linkedGoalId || '',
+      reminderMinutes: reminders[e.id] ?? 0,
     });
     setModalOpen(true);
   };
@@ -101,12 +144,17 @@ export const CalendarView: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.title.trim()) return;
+    const { reminderMinutes, ...eventPayload } = form;
     try {
       if (editing) {
-        await updateEvent(editing.id, form);
+        await updateEvent(editing.id, eventPayload);
+        setEventReminder(editing.id, reminderMinutes);
+        setReminders(getEventReminders());
         showToast('Event updated.', 'success');
       } else {
-        await addEvent(form);
+        const newId = await addEvent(eventPayload);
+        setEventReminder(newId, reminderMinutes);
+        setReminders(getEventReminders());
         showToast('Event created.', 'success');
       }
       setModalOpen(false);
@@ -227,7 +275,14 @@ export const CalendarView: React.FC = () => {
                           <div>
                             <p className="text-sm font-medium text-slate-900 dark:text-white">{e.title}</p>
                             <p className="font-mono text-xs text-sky-400 tabular-nums">{e.startTime} – {e.endTime}</p>
-                            <p className="text-[11px] text-slate-500">{e.category}</p>
+                            <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-500">
+                              <span>{e.category}</span>
+                              {reminders[e.id] && (
+                                <span className="inline-flex items-center gap-1 text-cyan-400">
+                                  <Bell className="h-3 w-3" /> {reminders[e.id]}m before
+                                </span>
+                              )}
+                            </div>
                           </div>
                           <div className="flex gap-1">
                             <button onClick={() => openEdit(e)} className="p-1 text-slate-400 hover:text-white"><Pencil className="h-3.5 w-3.5" /></button>
@@ -350,9 +405,28 @@ export const CalendarView: React.FC = () => {
               <input type="time" required value={form.endTime} onChange={(e) => setForm({ ...form, endTime: e.target.value })} className="glass-input w-full rounded-xl px-3 py-2.5 text-xs font-mono" />
             </div>
           </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-300">Category</label>
-            <input type="text" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm" />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-300">Category</label>
+              <input type="text" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-300">Reminder</label>
+              <select
+                value={form.reminderMinutes}
+                onChange={(e) =>
+                  setForm({ ...form, reminderMinutes: Number(e.target.value) as ReminderLeadMinutes })
+                }
+                className="glass-input w-full rounded-xl px-3 py-2.5 text-xs"
+              >
+                <option value={0} className="bg-[#0d1326]">No reminder</option>
+                <option value={5} className="bg-[#0d1326]">5 minutes before</option>
+                <option value={10} className="bg-[#0d1326]">10 minutes before</option>
+                <option value={15} className="bg-[#0d1326]">15 minutes before</option>
+                <option value={30} className="bg-[#0d1326]">30 minutes before</option>
+                <option value={60} className="bg-[#0d1326]">1 hour before</option>
+              </select>
+            </div>
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>

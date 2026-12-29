@@ -34,7 +34,7 @@ const FITNESS_OPTS = ['Gym', 'Home workout', 'Calisthenics', 'Equipment-based', 
 const EQUIP_OPTS = ['None / Bodyweight', 'Dumbbells', 'Resistance bands', 'Pull-up bar', 'Yoga mat', 'Full gym'];
 
 export const OnboardingFlow: React.FC = () => {
-  const { user, saveProfile, savePreferences, showToast } = useLifeOS();
+  const { user, saveProfile, showToast } = useLifeOS();
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
 
@@ -95,16 +95,6 @@ export const OnboardingFlow: React.FC = () => {
         theme: 'dark',
         notificationsEnabled: true,
         onboardingCompleted: true,
-      });
-      await savePreferences({
-        primaryProvider: 'none',
-        primaryModel: 'unavailable',
-        backupProvider: 'none',
-        personalityTone: 'balanced',
-        humorLevel: 'subtle',
-        addressStyle: displayName.trim() || user?.displayName || '',
-        memoryEnabled: true,
-        retentionDays: 180,
       });
       showToast('LifeOS personalized and ready.', 'success');
     } catch (err) {

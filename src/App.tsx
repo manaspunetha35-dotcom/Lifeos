@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LifeOSProvider, useLifeOS } from './context/LifeOSContext';
@@ -7,6 +7,10 @@ import { OnboardingFlow } from './components/OnboardingFlow';
 import { AppShell } from './components/AppShell';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { AppLockGate } from './components/AppLockGate';
+import { GlobalSearchOverlay } from './components/GlobalSearchOverlay';
+import { applyAppearanceToDocument } from './lib/themePreferences';
+import { getAppLockConfig } from './lib/appLock';
 import { DashboardView } from './modules/DashboardView';
 import { TasksView } from './modules/TasksView';
 import { RoutineView } from './modules/RoutineView';
@@ -29,6 +33,8 @@ import { ProfessionalHubView } from './modules/ProfessionalHubView';
 import { ReportsCreditsView } from './modules/ReportsCreditsView';
 import { AboutIntegrationsView } from './modules/AboutIntegrationsView';
 import { IntelligenceView } from './modules/IntelligenceView';
+import { FocusModeView } from './modules/FocusModeView';
+import { RecycleBinView } from './modules/RecycleBinView';
 import { CinematicIntro } from './components/CinematicIntro';
 import {
   getStartupIntroEnabled,
@@ -42,7 +48,9 @@ function LifeOSAppContent() {
   const { user, authReady, dataLoading, profile, toast } = useLifeOS();
   const [section, setSection] = useState<NavSection>('dashboard');
   const [quickOpen, setQuickOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
+  const [locked, setLocked] = useState(false);
   const [introOpen, setIntroOpen] = useState<boolean>(() => {
     try {
       return getStartupIntroEnabled() && !hasSeenStartupIntro();
@@ -50,6 +58,29 @@ function LifeOSAppContent() {
       return false;
     }
   });
+
+  useEffect(() => {
+    applyAppearanceToDocument();
+  }, []);
+
+  useEffect(() => {
+    if (user?.uid && getAppLockConfig(user.uid)?.enabled) {
+      setLocked(true);
+    } else {
+      setLocked(false);
+    }
+  }, [user?.uid]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const handleCompleteIntro = () => {
     markStartupIntroSeen();
@@ -109,6 +140,9 @@ function LifeOSAppContent() {
         active={section}
         onSelect={setSection}
         onOpenQuickCapture={() => setQuickOpen(true)}
+        onOpenSearch={() => setSearchOpen(true)}
+        onLockNow={() => setLocked(true)}
+        appLockEnabled={Boolean(user?.uid && getAppLockConfig(user.uid)?.enabled)}
         globalSearch={globalSearch}
         onGlobalSearchChange={setGlobalSearch}
       >
@@ -116,6 +150,7 @@ function LifeOSAppContent() {
           <DashboardView
             onNavigate={setSection}
             onOpenQuickCapture={() => setQuickOpen(true)}
+            onOpenSearch={() => setSearchOpen(true)}
           />
         )}
         {section === 'shaurya' && <IntelligenceView />}
@@ -137,11 +172,29 @@ function LifeOSAppContent() {
         {section === 'professional' && <ProfessionalHubView />}
         {section === 'reports' && <ReportsCreditsView />}
         {section === 'analytics' && <AnalyticsView />}
+        {section === 'focus' && <FocusModeView />}
+        {section === 'recycle_bin' && <RecycleBinView />}
         {section === 'about' && <AboutIntegrationsView onReplayIntro={handleReplayIntro} />}
-        {section === 'settings' && <SettingsView onReplayIntro={handleReplayIntro} />}
+        {section === 'settings' && (
+          <SettingsView onReplayIntro={handleReplayIntro} onLockNow={() => setLocked(true)} />
+        )}
       </AppShell>
 
       <QuickCaptureModal open={quickOpen} onClose={() => setQuickOpen(false)} />
+      <GlobalSearchOverlay
+        open={searchOpen}
+        query={globalSearch}
+        onQueryChange={setGlobalSearch}
+        onClose={() => setSearchOpen(false)}
+        onNavigate={setSection}
+      />
+      <AppLockGate
+        uid={user?.uid}
+        displayName={profile?.displayName}
+        forceLocked={locked}
+        onUnlock={() => setLocked(false)}
+        onAutoLock={() => setLocked(true)}
+      />
       <OfflineIndicator />
       {introOpen && <CinematicIntro onComplete={handleCompleteIntro} />}
 

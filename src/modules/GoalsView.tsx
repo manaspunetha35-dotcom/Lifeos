@@ -4,10 +4,10 @@ import { useLifeOS } from '../context/LifeOSContext';
 import { Modal } from '../components/Modal';
 import type { GoalItem } from '../types/lifeos';
 import { formatReadableDate } from '../lib/dates';
-import { runGoalBreakdown } from '../shaurya/client/shauryaApi';
+import { buildGoalBreakdownLocal } from '../lib/ruleBasedPlanner';
 
 export const GoalsView: React.FC<{ globalSearch: string }> = ({ globalSearch }) => {
-  const { goals, preferences, addGoal, updateGoal, deleteGoal, showToast } = useLifeOS();
+  const { goals, addGoal, updateGoal, deleteGoal, showToast } = useLifeOS();
   const [horizonFilter, setHorizonFilter] = useState<'all' | 'short' | 'long'>('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [milestoneInputs, setMilestoneInputs] = useState<Record<string, string>>({});
@@ -52,24 +52,24 @@ export const GoalsView: React.FC<{ globalSearch: string }> = ({ globalSearch }) 
     await updateGoal(g.id, { milestones: next, progress: recalcProgress(next) });
   };
 
-  const handleAIBreakdown = async (g: GoalItem) => {
+  const handlePlanBreakdown = async (g: GoalItem) => {
     setAiLoadingId(g.id);
     try {
-      const res = await runGoalBreakdown(g.title, g.description || '', g.deadline || '', preferences);
+      const data = buildGoalBreakdownLocal(g.title, g.description || '', g.horizon, g.deadline || '');
       const newMilestones = [
         ...g.milestones,
-        ...res.data.milestones.map((title, i) => ({
-          id: `ms-ai-${Date.now()}-${i}`,
+        ...data.milestones.map((title, i) => ({
+          id: `ms-plan-${Date.now()}-${i}`,
           title: title.slice(0, 140),
           done: false,
         })),
       ].slice(0, 30);
       await updateGoal(g.id, {
-        aiPlanSummary: res.data.summary,
+        aiPlanSummary: data.summary,
         milestones: newMilestones,
         progress: recalcProgress(newMilestones),
       });
-      showToast(`Added ${res.data.milestones.length} suggested milestones via ${res.model}.`, 'success');
+      showToast(`Added ${data.milestones.length} structured milestone(s).`, 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Goal breakdown failed.', 'error');
     } finally {
@@ -92,7 +92,7 @@ export const GoalsView: React.FC<{ globalSearch: string }> = ({ globalSearch }) 
             Goal Manager
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Track short-term and long-term goals with milestone checklists and AI action plans
+            Track short-term and long-term goals with milestone checklists and structured action plans
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -124,7 +124,7 @@ export const GoalsView: React.FC<{ globalSearch: string }> = ({ globalSearch }) 
       {filtered.length === 0 ? (
         <div className="glass-panel rounded-2xl p-12 text-center">
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            No goals found. Set a clear target and let LifeOS Intelligence break it into milestones.
+            No goals found. Set a clear target and break it into editable milestones.
           </p>
           <button
             onClick={() => setModalOpen(true)}
@@ -155,7 +155,7 @@ export const GoalsView: React.FC<{ globalSearch: string }> = ({ globalSearch }) 
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
-                    onClick={() => void handleAIBreakdown(g)}
+                    onClick={() => void handlePlanBreakdown(g)}
                     disabled={aiLoadingId === g.id}
                     className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/30 bg-indigo-500/10 px-2.5 py-1.5 text-xs font-medium text-indigo-500 dark:text-indigo-200 hover:bg-indigo-500/20 disabled:opacity-50 whitespace-nowrap"
                   >
@@ -164,7 +164,7 @@ export const GoalsView: React.FC<{ globalSearch: string }> = ({ globalSearch }) 
                     ) : (
                       <Sparkles className="h-3.5 w-3.5" />
                     )}
-                    AI Plan
+                    Auto Steps
                   </button>
                   <button
                     onClick={() => void deleteGoal(g.id)}

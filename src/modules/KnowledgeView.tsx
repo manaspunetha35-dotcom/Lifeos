@@ -1,10 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { FileText, Plus, Search, Sparkles, Trash2, Upload } from 'lucide-react';
 import { useLifeOS } from '../context/LifeOSContext';
-import { runDocumentSummary } from '../shaurya/client/shauryaApi';
+import { summarizeDocumentLocal } from '../lib/ruleBasedPlanner';
 
 export const KnowledgeView: React.FC = () => {
-  const { knowledgeDocs, preferences, language, addRecord, updateRecord, deleteRecord, showToast } =
+  const { knowledgeDocs, addRecord, updateRecord, deleteRecord, showToast } =
     useLifeOS();
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('Research');
@@ -66,13 +66,13 @@ export const KnowledgeView: React.FC = () => {
   const handleSummarize = async (docId: string, docTitle: string, docContent: string) => {
     setBusyId(docId);
     try {
-      const res = await runDocumentSummary(docTitle, docContent, language, preferences);
+      const data = summarizeDocumentLocal(docTitle, docContent);
       await updateRecord('knowledgeDocs', docId, {
-        summary: res.data.summary,
-        documentFacts: res.data.documentFacts,
-        aiSuggestions: res.data.aiSuggestions,
+        summary: data.summary,
+        documentFacts: data.documentFacts,
+        aiSuggestions: data.aiSuggestions,
       });
-      showToast('Summary generated with facts separated from AI suggestions.', 'success');
+      showToast('Extracted key points and reading checklist locally.', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Summarization failed.', 'error');
     } finally {
@@ -86,7 +86,7 @@ export const KnowledgeView: React.FC = () => {
         <div>
           <h1 className="font-display text-2xl font-semibold">Knowledge OS</h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            Store notes and document text; LifeOS Intelligence strictly separates verified document facts from AI suggestions.
+            Store notes and document text with local key-point extraction and reading checklists.
           </p>
         </div>
         <div className="relative">
@@ -192,13 +192,13 @@ export const KnowledgeView: React.FC = () => {
               {(d.documentFacts?.length || d.aiSuggestions?.length || d.summary) && (
                 <div className="grid gap-3 rounded-xl border border-[var(--border-hairline)] bg-slate-950/45 p-3.5 text-xs md:grid-cols-2">
                   <div>
-                    <p className="mb-1 font-mono text-[10px] uppercase text-emerald-400">Document Facts (Direct)</p>
+                    <p className="mb-1 font-mono text-[10px] uppercase text-emerald-400">Extracted Key Lines</p>
                     <ul className="list-disc pl-4 space-y-0.5 text-[var(--text-secondary)]">
                       {(d.documentFacts ?? []).map((f, i) => <li key={i}>{f}</li>)}
                     </ul>
                   </div>
                   <div>
-                    <p className="mb-1 font-mono text-[10px] uppercase text-sky-400">AI Suggestions (Optional)</p>
+                    <p className="mb-1 font-mono text-[10px] uppercase text-sky-400">Reading Checklist</p>
                     <ul className="list-disc pl-4 space-y-0.5 text-[var(--text-secondary)]">
                       {(d.aiSuggestions ?? []).map((s, i) => <li key={i}>{s}</li>)}
                     </ul>

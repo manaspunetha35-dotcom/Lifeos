@@ -27,10 +27,12 @@ import {
 } from '../config/developerCredits';
 import { useLifeOS } from '../context/LifeOSContext';
 import {
-  clearGoogleWorkspaceToken,
-  connectGoogleWorkspacePopup,
+  clearGoogleServiceToken,
+  connectGoogleServicePopup,
   getGoogleWorkspaceSession,
+  setVerifiedGoogleServiceInfo,
   subscribeWorkspaceToken,
+  type GoogleServiceId,
 } from '../lib/googleWorkspaceAuth';
 import {
   disconnectThirdPartyProvider,
@@ -65,18 +67,14 @@ export const AboutIntegrationsView: React.FC<AboutIntegrationsViewProps> = ({ on
   const [overview, setOverview] = useState<IntegrationsOverviewResponse | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
 
-  // Google Workspace live verified state (in-memory only!)
-  const [wsEmail, setWsEmail] = useState<string | null>(null);
-  const [wsLastSync, setWsLastSync] = useState<string | null>(null);
-  const [wsScopes, setWsScopes] = useState<string[]>([]);
-  const [wsError, setWsError] = useState<string | null>(null);
-  const [wsConnecting, setWsConnecting] = useState(false);
-  const [wsStatuses, setWsStatuses] = useState<{
-    google_calendar: IntegrationStatusKind;
-    gmail: IntegrationStatusKind;
-    google_drive: IntegrationStatusKind;
-  }>({
-    google_calendar: 'Not Connected',
+  // Independent per-service Google Workspace live verified state (in-memory only!)
+  const [wsEmails, setWsEmails] = useState<Partial<Record<GoogleServiceId, string>>>({});
+  const [wsLastSync, setWsLastSync] = useState<Partial<Record<GoogleServiceId, string>>>({});
+  const [wsScopes, setWsScopes] = useState<Partial<Record<GoogleServiceId, string[]>>>({});
+  const [wsErrors, setWsErrors] = useState<Partial<Record<GoogleServiceId, string>>>({});
+  const [wsConnecting, setWsConnecting] = useState<Partial<Record<GoogleServiceId, boolean>>>({});
+  const [wsStatuses, setWsStatuses] = useState<Record<GoogleServiceId, IntegrationStatusKind>>({
+    google_calendar: 'Permission Required',
     gmail: 'Not Connected',
     google_drive: 'Not Connected',
   });
@@ -108,43 +106,58 @@ export const AboutIntegrationsView: React.FC<AboutIntegrationsViewProps> = ({ on
     }
   }, [user]);
 
-  const verifyGoogleLive = useCallback(async () => {
-    const sess = getGoogleWorkspaceSession();
+  const verifySingleGoogleService = useCallback(async (service: GoogleServiceId) => {
+    const sess = getGoogleWorkspaceSession(service);
     if (!sess.accessToken) {
-      setWsStatuses({
-        google_calendar: sess.expired ? 'Expired' : 'Not Connected',
-        gmail: sess.expired ? 'Expired' : 'Not Connected',
-        google_drive: sess.expired ? 'Expired' : 'Not Connected',
-      });
-      setWsEmail(null);
-      setWsScopes([]);
+      setWsStatuses((prev) => ({
+        ...prev,
+        [service]: sess.expired
+          ? 'Expired'
+          : service === 'google_calendar'
+          ? 'Permission Required'
+          : 'Not Connected',
+      }));
+      setWsEmails((prev) => ({ ...prev, [service]: undefined }));
+      setWsScopes((prev) => ({ ...prev, [service]: [] }));
       return;
     }
     try {
-      const res = await verifyGoogleWorkspaceToken();
+      const res = await verifyGoogleWorkspaceToken(service);
       if (res.valid) {
-        setWsStatuses(res.services);
-        setWsEmail(res.email || sess.email);
-        setWsScopes(res.scopes);
-        setWsLastSync(res.lastSyncedAt);
-        setWsError(null);
-      } else {
-        setWsStatuses({
-          google_calendar: 'Expired',
-          gmail: 'Expired',
-          google_drive: 'Expired',
+        setVerifiedGoogleServiceInfo(service, {
+          email: res.email,
+          scopes: res.scopes,
+          expiresInSeconds: res.expiresInSeconds,
         });
+        setWsStatuses((prev) => ({ ...prev, [service]: res.services[service] }));
+        setWsEmails((prev) => ({ ...prev, [service]: res.email || sess.email || undefined }));
+        setWsScopes((prev) => ({ ...prev, [service]: res.scopes }));
+        setWsLastSync((prev) => ({ ...prev, [service]: res.lastSyncedAt || new Date().toISOString() }));
+        setWsErrors((prev) => ({
+          ...prev,
+          [service]:
+            res.services[service] === 'Permission Required'
+              ? 'This account token does not yet include the required permissions for this service.'
+              : undefined,
+        }));
+      } else {
+        setWsStatuses((prev) => ({ ...prev, [service]: res.status || 'Expired' }));
+        setWsErrors((prev) => ({ ...prev, [service]: res.error }));
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Verification failed.';
-      setWsError(msg);
-      setWsStatuses({
-        google_calendar: 'Error',
-        gmail: 'Error',
-        google_drive: 'Error',
-      });
+      setWsErrors((prev) => ({ ...prev, [service]: msg }));
+      setWsStatuses((prev) => ({ ...prev, [service]: 'Error' }));
     }
   }, []);
+
+  const verifyGoogleLive = useCallback(async () => {
+    await Promise.all([
+      verifySingleGoogleService('google_calendar'),
+      verifySingleGoogleService('gmail'),
+      verifySingleGoogleService('google_drive'),
+    ]);
+  }, [verifySingleGoogleService]);
 
   useEffect(() => {
     void refreshOverview();
@@ -188,37 +201,48 @@ export const AboutIntegrationsView: React.FC<AboutIntegrationsViewProps> = ({ on
     return () => window.removeEventListener('message', onMessage);
   }, [logAuditEvent, refreshOverview, showToast]);
 
-  const handleConnectGoogle = async () => {
-    setWsConnecting(true);
-    setWsError(null);
+  const handleConnectGoogle = async (service: GoogleServiceId) => {
+    setWsConnecting((prev) => ({ ...prev, [service]: true }));
+    setWsErrors((prev) => ({ ...prev, [service]: undefined }));
     try {
-      await connectGoogleWorkspacePopup();
-      await verifyGoogleLive();
-      showToast('Google Workspace connected & verified.', 'success');
-      void logAuditEvent({ action: 'tool_executed', summary: 'Connected Google Calendar, Gmail, and Google Drive' });
+      await connectGoogleServicePopup(service);
+      await verifySingleGoogleService(service);
+      const label = service === 'google_calendar' ? 'Google Calendar' : service === 'gmail' ? 'Gmail' : 'Google Drive';
+      const verified = getGoogleWorkspaceSession(service);
+      const scopeMatch = verified.scopes.some((s) =>
+        s.includes(service === 'google_calendar' ? 'calendar' : service === 'gmail' ? 'gmail' : 'drive')
+      );
+      if (scopeMatch) {
+        showToast(`${label} connected & verified.`, 'success');
+        void logAuditEvent({ action: 'tool_executed', summary: `Connected ${label} via Google OAuth` });
+      } else {
+        showToast(`${label} permission was not granted by Google.`, 'info');
+      }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Workspace sign-in cancelled.';
-      setWsError(msg);
+      const msg = err instanceof Error ? err.message : 'Google sign-in was cancelled or blocked.';
+      setWsErrors((prev) => ({ ...prev, [service]: msg }));
+      setWsStatuses((prev) => ({ ...prev, [service]: 'Error' }));
       showToast(msg, 'error');
     } finally {
-      setWsConnecting(false);
+      setWsConnecting((prev) => ({ ...prev, [service]: false }));
     }
   };
 
-  const handleDisconnectGoogle = () => {
-    clearGoogleWorkspaceToken();
-    setWsStatuses({
-      google_calendar: 'Not Connected',
-      gmail: 'Not Connected',
-      google_drive: 'Not Connected',
-    });
-    setWsEmail(null);
-    setWsScopes([]);
-    setWsLastSync(null);
-    if (activeExplorer === 'google_calendar' || activeExplorer === 'gmail' || activeExplorer === 'google_drive') {
+  const handleDisconnectGoogle = (service: GoogleServiceId) => {
+    clearGoogleServiceToken(service);
+    setWsStatuses((prev) => ({
+      ...prev,
+      [service]: service === 'google_calendar' ? 'Permission Required' : 'Not Connected',
+    }));
+    setWsEmails((prev) => ({ ...prev, [service]: undefined }));
+    setWsScopes((prev) => ({ ...prev, [service]: [] }));
+    setWsLastSync((prev) => ({ ...prev, [service]: undefined }));
+    setWsErrors((prev) => ({ ...prev, [service]: undefined }));
+    if (activeExplorer === service) {
       setActiveExplorer(null);
     }
-    showToast('Google Workspace disconnected from this session.', 'info');
+    const label = service === 'google_calendar' ? 'Google Calendar' : service === 'gmail' ? 'Gmail' : 'Google Drive';
+    showToast(`${label} disconnected from this session.`, 'info');
   };
 
   const handleConnect3P = async (provider: ThirdPartyProviderId) => {
@@ -301,7 +325,7 @@ export const AboutIntegrationsView: React.FC<AboutIntegrationsViewProps> = ({ on
           <p className="max-w-xl text-xs leading-relaxed text-[var(--text-secondary)]">
             Your life. Organized. Understood. Optimized. LifeOS unifies personal productivity,
             adaptive learning, safe fitness, balanced nutrition, private journaling, finance, and
-            connected external tools around the LifeOS Intelligence Engine.
+            connected external tools around a deterministic Rule-Based Planning Engine.
           </p>
         </div>
       </div>
@@ -310,11 +334,11 @@ export const AboutIntegrationsView: React.FC<AboutIntegrationsViewProps> = ({ on
       <div className="grid gap-4 md:grid-cols-3">
         <div className="glass-panel rounded-2xl p-5 space-y-2">
           <Sparkles className="h-5 w-5 text-cyan-400" />
-          <h2 className="font-display text-base font-semibold">Intelligence Engine</h2>
+          <h2 className="font-display text-base font-semibold">Planning Engine</h2>
           <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-            Centralized planning, tracking, recommendations, and reporting powered server-side by
-            Google Gemini and deterministic analytics. Connected services always require explicit
-            user approval before modifying or sending data.
+            Centralized daily, weekly, routine, and study scheduling built with local deterministic
+            algorithms—no external AI APIs or API keys required. Connected services always require
+            explicit user approval before modifying or sending data.
           </p>
         </div>
         <div className="glass-panel rounded-2xl p-5 space-y-2">
@@ -372,7 +396,7 @@ export const AboutIntegrationsView: React.FC<AboutIntegrationsViewProps> = ({ on
                     <img
                       src={DEVELOPER_PROFILE.photoUrl}
                       alt={DEVELOPER_PROFILE.name}
-                      className="h-full w-full object-cover"
+                      className="h-full w-full object-cover object-top"
                     />
                   ) : (
                     <div className="flex flex-col items-center justify-center text-cyan-200">
@@ -482,6 +506,38 @@ export const AboutIntegrationsView: React.FC<AboutIntegrationsViewProps> = ({ on
             </div>
           </div>
         </div>
+
+        {/* CONTACT THE DEVELOPER */}
+        <div className="dev-card-glow shadow-[0_0_32px_rgba(34,211,238,0.1)]">
+          <div className="flex flex-col items-center justify-between gap-5 rounded-[calc(1.5rem-1px)] bg-[#060d20]/95 p-6 backdrop-blur-2xl sm:flex-row sm:p-7">
+            <div className="flex flex-col items-center gap-4 text-center sm:flex-row sm:text-left">
+              <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-cyan-400/40 bg-gradient-to-br from-rose-500/20 via-[#08122b] to-cyan-500/20 shadow-[0_0_24px_rgba(34,211,238,0.2)]">
+                <Mail className="h-6 w-6 text-cyan-300" />
+              </div>
+              <div className="space-y-1">
+                <p className="font-mono text-[10px] uppercase tracking-[0.24em] text-cyan-400">
+                  Contact The Developer
+                </p>
+                <h3 className="font-display text-lg font-semibold text-white">
+                  {DEVELOPER_PROFILE.name}
+                </h3>
+                <a
+                  href={`mailto:${DEVELOPER_PROFILE.contactEmail}`}
+                  className="inline-flex items-center gap-1.5 font-mono text-xs text-cyan-300 transition hover:text-cyan-100 hover:underline sm:text-sm"
+                >
+                  {DEVELOPER_PROFILE.contactEmail}
+                </a>
+              </div>
+            </div>
+            <a
+              href={`mailto:${DEVELOPER_PROFILE.contactEmail}`}
+              className="inline-flex w-full shrink-0 items-center justify-center gap-2 rounded-xl border border-cyan-300/50 bg-gradient-to-r from-cyan-500 to-sky-400 px-5 py-2.5 text-sm font-semibold text-slate-950 shadow-[0_0_24px_rgba(34,211,238,0.3)] transition hover:brightness-110 sm:w-auto"
+            >
+              <Mail className="h-4 w-4" />
+              Contact Me
+            </a>
+          </div>
+        </div>
       </section>
 
       {/* External Integrations Management Dashboard */}
@@ -509,9 +565,16 @@ export const AboutIntegrationsView: React.FC<AboutIntegrationsViewProps> = ({ on
         </div>
 
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-          {/* Google Workspace Cards */}
+          {/* Google Workspace Cards (independent per-service state & least-privilege OAuth) */}
           {googleCards.map((card) => {
-            const status: IntegrationStatusKind = wsConnecting ? 'Connecting' : wsStatuses[card.id];
+            const isConnecting = Boolean(wsConnecting[card.id]);
+            const status: IntegrationStatusKind = isConnecting ? 'Connecting' : wsStatuses[card.id];
+            const serviceEmail = wsEmails[card.id];
+            const serviceSync = wsLastSync[card.id];
+            const serviceScopes = (wsScopes[card.id] ?? []).filter((s) =>
+              s.includes(card.id === 'google_calendar' ? 'calendar' : card.id === 'gmail' ? 'gmail' : 'drive')
+            );
+            const serviceErr = wsErrors[card.id];
             const Icon = card.icon;
             return (
               <div key={card.id} className="flex flex-col justify-between gap-3 rounded-2xl border border-[var(--border-hairline)] bg-slate-950/40 p-4">
@@ -526,21 +589,26 @@ export const AboutIntegrationsView: React.FC<AboutIntegrationsViewProps> = ({ on
                     </span>
                   </div>
                   <p className="text-[11px] text-[var(--text-muted)]">{card.perms}</p>
-                  {wsEmail && status === 'Connected' && (
-                    <p className="text-[11px] text-emerald-300 truncate">Account: {wsEmail}</p>
+                  {serviceEmail && status === 'Connected' && (
+                    <p className="text-[11px] text-emerald-300 truncate">Account: {serviceEmail}</p>
                   )}
-                  {wsLastSync && status === 'Connected' && (
+                  {serviceSync && status === 'Connected' && (
                     <p className="font-mono text-[10px] text-[var(--text-muted)]">
-                      Last verified: {new Date(wsLastSync).toLocaleTimeString()}
+                      Last verified: {new Date(serviceSync).toLocaleTimeString()}
                     </p>
                   )}
-                  {wsScopes.length > 0 && status === 'Connected' && (
+                  {serviceScopes.length > 0 && status === 'Connected' && (
                     <p className="font-mono text-[10px] text-cyan-300/80">
-                      {wsScopes.filter((s) => s.includes(card.id === 'google_calendar' ? 'calendar' : card.id === 'gmail' ? 'gmail' : 'drive')).length} active permission scope(s)
+                      {serviceScopes.length} verified scope(s)
                     </p>
                   )}
-                  {wsError && status !== 'Connected' && (
-                    <p className="text-[11px] text-rose-300">{wsError}</p>
+                  {serviceErr && status !== 'Connected' && (
+                    <p className="text-[11px] text-rose-300">{serviceErr}</p>
+                  )}
+                  {card.id === 'google_calendar' && status === 'Permission Required' && !serviceErr && (
+                    <p className="text-[11px] text-amber-200/90">
+                      Calendar permissions were not enabled yet in the project consent step. Gmail and Google Drive work independently.
+                    </p>
                   )}
                 </div>
                 <div className="flex flex-wrap gap-2 pt-2 border-t border-white/5 text-xs">
@@ -553,13 +621,13 @@ export const AboutIntegrationsView: React.FC<AboutIntegrationsViewProps> = ({ on
                         Open
                       </button>
                       <button
-                        onClick={() => void handleConnectGoogle()}
+                        onClick={() => void handleConnectGoogle(card.id)}
                         className="rounded-lg border border-white/15 px-2.5 py-1 text-slate-200"
                       >
                         Reconnect
                       </button>
                       <button
-                        onClick={handleDisconnectGoogle}
+                        onClick={() => handleDisconnectGoogle(card.id)}
                         className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 px-2.5 py-1 text-rose-300"
                       >
                         <Unlink className="h-3 w-3" /> Disconnect
@@ -567,11 +635,11 @@ export const AboutIntegrationsView: React.FC<AboutIntegrationsViewProps> = ({ on
                     </>
                   ) : (
                     <button
-                      onClick={() => void handleConnectGoogle()}
-                      disabled={wsConnecting}
+                      onClick={() => void handleConnectGoogle(card.id)}
+                      disabled={isConnecting}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 font-semibold text-slate-950 disabled:opacity-50"
                     >
-                      {wsConnecting && <Loader2 className="h-3 w-3 animate-spin" />}
+                      {isConnecting && <Loader2 className="h-3 w-3 animate-spin" />}
                       {status === 'Expired' ? 'Reconnect Google' : 'Connect Google'}
                     </button>
                   )}
@@ -710,7 +778,7 @@ export const AboutIntegrationsView: React.FC<AboutIntegrationsViewProps> = ({ on
           <Code className="h-4 w-4 text-cyan-400" />
           <span>Contact & feedback: configure your support email in deployment settings.</span>
         </div>
-        <span className="font-mono text-cyan-300">LIFEOS v3.0 · Manas Punetha</span>
+        <span className="font-mono text-cyan-300">LIFEOS v3.1 · Manas Punetha</span>
       </div>
     </div>
   );

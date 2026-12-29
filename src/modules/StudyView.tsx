@@ -11,13 +11,13 @@ import { useLifeOS } from '../context/LifeOSContext';
 import { Modal } from '../components/Modal';
 import type { SubjectItem } from '../types/lifeos';
 import { formatReadableDate, getTodayIso } from '../lib/dates';
-import { runStudyPlan } from '../shaurya/client/shauryaApi';
+import { buildStudyRevisionTipLocal } from '../lib/ruleBasedPlanner';
 
 export const StudyView: React.FC = () => {
   const {
     subjects,
     studySessions,
-    preferences,
+    profile,
     timezone,
     addSubject,
     updateSubject,
@@ -103,16 +103,16 @@ export const StudyView: React.FC = () => {
     }
   };
 
-  const handleRevisionAI = async (s: SubjectItem) => {
+  const handleRevisionPlan = async (s: SubjectItem) => {
     setPlanningId(s.id);
     try {
       const remaining = s.chapters.filter((c) => !c.completed).map((c) => c.title);
-      const res = await runStudyPlan(s.name, remaining, s.targetHours, preferences);
-      const tipText = `${res.data.strategy}\n${res.data.recommendedSessions
-        .map((x) => `• ${x.topic} (${x.durationMinutes}m)`)
+      const data = buildStudyRevisionTipLocal(s.name, remaining, s.targetHours, profile?.educationLevel);
+      const tipText = `${data.strategy}\n${data.recommendedSessions
+        .map((x) => `• ${x.topic} (${x.durationMinutes}m · ${x.method})`)
         .join('\n')}`;
       await updateSubject(s.id, { aiRevisionTip: tipText });
-      showToast(`Revision suggestions ready via ${res.model}.`, 'success');
+      showToast('Revision plan generated locally.', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not generate revision tip.', 'error');
     } finally {
@@ -157,7 +157,7 @@ export const StudyView: React.FC = () => {
       {subjects.length === 0 ? (
         <div className="glass-panel rounded-2xl p-12 text-center">
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Add your subjects to track syllabus chapters and receive Intelligence revision plans.
+            Add your subjects to track syllabus chapters and generate structured revision plans.
           </p>
           <button
             onClick={() => setSubjectModal(true)}
@@ -193,7 +193,7 @@ export const StudyView: React.FC = () => {
                   </div>
                   <div className="flex items-center gap-1">
                     <button
-                      onClick={() => void handleRevisionAI(sub)}
+                      onClick={() => void handleRevisionPlan(sub)}
                       disabled={planningId === sub.id}
                       className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/30 bg-indigo-500/10 px-2.5 py-1.5 text-xs font-medium text-indigo-500 dark:text-indigo-200 hover:bg-indigo-500/20 disabled:opacity-50"
                     >
@@ -273,7 +273,7 @@ export const StudyView: React.FC = () => {
 
                 {sub.aiRevisionTip && (
                   <div className="rounded-xl border border-sky-400/20 bg-sky-500/[0.06] p-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-line">
-                    <p className="mb-1 font-medium text-sky-400">Intelligence Revision Suggestion</p>
+                    <p className="mb-1 font-medium text-sky-400">Revision Schedule Suggestion</p>
                     {sub.aiRevisionTip}
                   </div>
                 )}
